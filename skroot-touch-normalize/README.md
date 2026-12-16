@@ -23,7 +23,7 @@
 ## 下载
 
 - [module_touch_normalize-v1.2.0.zip](dist/module_touch_normalize-v1.2.0.zip) — 实测稳定版
-- [module_touch_normalize-v1.2.1.zip](dist/module_touch_normalize-v1.2.1.zip) — 同 v1.2.0，作者 `deepseek`
+- [module_touch_normalize-v1.2.1.zip](dist/module_touch_normalize-v1.2.1.zip) — 同 v1.2.0，
 
 ## 构建
 
