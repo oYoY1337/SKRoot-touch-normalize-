@@ -17,7 +17,13 @@
 ## 版本
 
 - v1.2.0：开机扫描 + 热插拔轮询，能力位图对齐，已在手机实测（`IsExternal:false`，`Classes/Sources/KeyLayout` 同内置）。
+- v1.2.1：功能与 v1.2.0 相同，作者署名改为 `deep seek`。
 - v1.3.0：增加 `input_register_device` 前置 Hook（框架同 TouchSpoof.kpm）；已编译，尚未实机验证。
+
+## 下载
+
+- [module_touch_normalize-v1.2.0.zip](dist/module_touch_normalize-v1.2.0.zip) — 实测稳定版
+- [module_touch_normalize-v1.2.1.zip](dist/module_touch_normalize-v1.2.1.zip) — 同 v1.2.0，作者 `deep seek`
 
 ## 构建
 
