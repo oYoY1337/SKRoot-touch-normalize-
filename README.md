@@ -116,7 +116,6 @@ adb shell dumpsys input
 
 - `touch-side/`：S3-B 固件（stealth 模式、HID 描述符与报告、热点网页）；
 - `common/mapper/`：映射算法、`hand` 手型轨迹、`joystick_motion` 摇杆轨迹；
-- `skroot-touch-normalize/`：SKRoot Pro 内核模块源码、构建配置、说明及 `dist/` 下的模块包；
 - `input-side/`、`android-app/`、`windows-app/`、`tools/`、`tests/`、`touch-test/`：原工程保留代码，本改版不依赖 S3-A 和 Android APP；
 - `LICENSE`：GPL-3.0。
 
