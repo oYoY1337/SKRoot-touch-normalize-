@@ -5,6 +5,7 @@
 #include "applink.h"
 #include "usbid.h"
 #include "usb_pairs.h"
+#include "stealth.h"
 #include "bootloader_random.h"
 #include "esp_attr.h"
 #include "esp_random.h"
@@ -28,7 +29,11 @@
 
 // Android 模式只報觸控螢幕和 APP 通道。以前還報了鼠標、鍵盤，但早就不送資料，
 // 有些遊戲偵測到鍵鼠會切換操作方式，所以 2026-12-15 拿掉
+#if STEALTH_MODE
+enum { ITF_TOUCH, ITF_COUNT };                 // 隱蔽模式：只有 HID 觸摸屏一個接口
+#else
 enum { ITF_TOUCH, ITF_APP, ITF_COUNT };
+#endif
 
 #define FINGER \
     0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02,            /* Digitizer / Finger / Logical */ \
@@ -39,6 +44,32 @@ enum { ITF_TOUCH, ITF_APP, ITF_COUNT };
     0xC0
 
 // 與 touch-test 相同，已在手機上實測
+#if STEALTH_MODE
+// 隱蔽模式：移植 Misaka-Ahoge 的 5 指描述符（TouchHid.h 的 PM_FINGER + Scan Time + Contact Count）。
+// 每指 9 byte：flags(Tip|InRange) 1、Contact ID 1、X/Y 4、Tip Pressure 1、Width 1、Height 1。
+// 5×9 = 45 + scan time 2 + count 1 = 48 byte（<= 64）。
+#define FINGER_STEALTH \
+    0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02, \
+    0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, /* Tip Switch */ \
+    0x09, 0x32, 0x81, 0x02,                                                 /* In Range */ \
+    0x75, 0x06, 0x81, 0x03,                                                 /* 填充 6 bit */ \
+    0x09, 0x51, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, /* Contact ID 0..255 */ \
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, /* X Y */ \
+    0x05, 0x0D, 0x09, 0x30, 0x09, 0x48, 0x09, 0x49, 0x15, 0x00, 0x25, 0xFF, 0x75, 0x08, 0x95, 0x03, 0x81, 0x02, /* Pressure Width Height */ \
+    0xC0
+
+static const uint8_t touch_desc[] = {
+    0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01, 0x85, RID_TOUCH,
+    FINGER_STEALTH, FINGER_STEALTH, FINGER_STEALTH, FINGER_STEALTH, FINGER_STEALTH,
+    // Scan Time：16 bit，单位 100 µs
+    0x05, 0x0D, 0x09, 0x56, 0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00,
+    0x55, 0x0C, 0x66, 0x01, 0x10, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02,
+    // Contact Count
+    0x09, 0x54, 0x15, 0x00, 0x25, STEALTH_CONTACTS, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,
+    0x85, RID_MAXCOUNT, 0x09, 0x55, 0x75, 0x08, 0x95, 0x01, 0xB1, 0x02,
+    0xC0,
+};
+#else
 static const uint8_t touch_desc[] = {
     0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01, 0x85, RID_TOUCH,
     FINGER, FINGER, FINGER, FINGER, FINGER, FINGER, FINGER, FINGER,
@@ -46,11 +77,22 @@ static const uint8_t touch_desc[] = {
     0x85, RID_MAXCOUNT, 0x09, 0x55, 0x25, MAPPER_SLOTS, 0x75, 0x08, 0x95, 0x01, 0xB1, 0x02,
     0xC0,
 };
+#endif
+#if STEALTH_MODE
+_Static_assert(STEALTH_CONTACTS == 5, "touch_desc 寫死了 5 根手指");
+#else
 _Static_assert(MAPPER_SLOTS == 8, "touch_desc 寫死 8 根手指");
+#endif
 
 typedef struct __attribute__((packed)) {
+#if STEALTH_MODE
+    struct __attribute__((packed)) { uint8_t flags; uint8_t id; uint16_t x, y; uint8_t pressure, w, h; } c[STEALTH_CONTACTS];
+    uint16_t scan_time;
+    uint8_t count;
+#else
     struct __attribute__((packed)) { uint8_t tip, id; uint16_t x, y; } c[MAPPER_SLOTS];
     uint8_t count;
+#endif
 } touch_report_t;
 
 // ---------------------------------------------------------------- iOS 模式
@@ -116,12 +158,21 @@ static char serial[USBID_LEN + 1];  // 晶片 MAC（12 位大寫十六進位）�
 static char product[USBID_NAME_LEN + 1];
 static const char *strings[] = {(const char[]){0x09, 0x04}, "CHY Lab", "Input Bridge", serial, "Config"};
 
+#if STEALTH_MODE
+// 隱蔽模式：單一 HID 接口，匯流排供電 + 遠端喚醒，100 mA（不再有 0xFF 廠商接口與 bulk 端點）
+#define CFG_LEN (TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN)
+static const uint8_t config_desc[] = {
+    TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CFG_LEN, 0xA0, 100),
+    TUD_HID_DESCRIPTOR(ITF_TOUCH, 0, HID_ITF_PROTOCOL_NONE, sizeof(touch_desc), 0x81, 64, 1),
+};
+#else
 #define CFG_LEN (TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN + TUD_VENDOR_DESC_LEN)
 static const uint8_t config_desc[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CFG_LEN, 0, 250),
     TUD_HID_DESCRIPTOR(ITF_TOUCH, 0, HID_ITF_PROTOCOL_NONE, sizeof(touch_desc), 0x81, 64, 1),
     TUD_VENDOR_DESCRIPTOR(ITF_APP, 4, 0x03, 0x83, 64),
 };
+#endif
 
 // iOS 模式只有一個 HID 介面（滑鼠+觸控板），沒有給 APP 的資料通道（iPhone 上沒有 APP）
 static const uint8_t ios_config_desc[] = {
@@ -138,7 +189,11 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t itf)
 uint16_t tud_hid_get_report_cb(uint8_t itf, uint8_t id, hid_report_type_t type, uint8_t *buf, uint16_t len)
 {
     if (!ios && itf == ITF_TOUCH && type == HID_REPORT_TYPE_FEATURE && id == RID_MAXCOUNT && len >= 1) {
+#if STEALTH_MODE
+        buf[0] = STEALTH_CONTACTS;
+#else
         buf[0] = MAPPER_SLOTS;
+#endif
         return 1;
     }
     return 0;
@@ -151,6 +206,10 @@ static uint8_t board_info[USBID_INFO];
 // 換輸出模式的廠商請求（見 applink.h）。回覆完狀態階段才交給主迴圈，主機先收到成功再看到板子重新開機
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *req)
 {
+#if STEALTH_MODE
+    (void)rhport; (void)stage; (void)req;
+    return false;                               // 隱蔽模式：不回答私有控制請求（0x4E / 0x4D / 0x44）
+#endif
     if (usbid_query(req->bmRequestType, req->bRequest, req->wValue, req->wIndex, req->wLength))   // 唯讀，不會改任何設定
         return stage == CONTROL_STAGE_SETUP ? tud_control_xfer(rhport, req, board_info, sizeof board_info) : true;
     if (req->bmRequestType_bit.direction == TUSB_DIR_IN) return false;
@@ -230,6 +289,20 @@ void usb_init(bool ios_mode, unsigned options)
         usbid_product(product, &name_rec);
         strings[2] = product;
     } else strings[2] = "Input Bridge";
+#if STEALTH_MODE
+    // 乾淨人格：固定 VID/PID、字串、版本號；忽略上面依選項輪換的結果（那些是「每次插都變」的信號）
+    device_desc.idVendor = STEALTH_VID;
+    device_desc.idProduct = ios ? STEALTH_PID_IOS : STEALTH_PID_ANDROID;
+    device_desc.bcdDevice = STEALTH_BCD;
+    strings[1] = STEALTH_MAKER;
+    strings[2] = STEALTH_PRODUCT;
+    strings[4] = "";                     // 不留下原來的 "Config" 介面字串
+    // 注意：上面的 usbid_serial() 在 ID_SERIAL 選項打開時已把 serial 寫成「B-+16 hex」，
+    // 所以空字串不能只是「不動它」——要明確改回穩定的 MAC 序號，否則每次上電都換一個。
+    if (STEALTH_SERIAL[0]) snprintf(serial, sizeof serial, "%s", STEALTH_SERIAL);
+    else snprintf(serial, sizeof serial, "%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    fresh = false;                       // 序號不再每次上電更換
+#endif
     uint8_t seed[USBID_SEED], sha[32];
     usbid_seed(seed, mac);
     ESP_ERROR_CHECK(mbedtls_sha256(seed, sizeof seed, sha, 0) ? ESP_FAIL : ESP_OK);
@@ -359,7 +432,8 @@ static bool send_pad(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms
     return true;
 }
 
-bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
+#if !STEALTH_MODE
+static bool usb_send_touch_legacy(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
 {
     if (ios) return send_pad(t, now, min_ms);
     static bool reported[MAPPER_SLOTS];
@@ -399,6 +473,108 @@ bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
     prev_ms = now;
     return true;
 }
+#endif
+
+#if STEALTH_MODE
+// ---- 隱蔽模式：固定掃描節拍輸出 ----------------------------------------------
+// 真觸摸屏的控制器每個掃描週期輸出一幀，內容沒變也輸出；這裡把「事件驅動」改成
+// 「節拍驅動」：到拍才採樣當前狀態並送出，按下/抬起也只會落在拍上。
+static uint8_t stealth_alloc_cid(const uint8_t cid[MAPPER_SLOTS], const bool live[MAPPER_SLOTS])
+{
+    uint16_t used = 0;
+    for (int i = 0; i < MAPPER_SLOTS; i++)
+        if (live[i]) used |= (uint16_t)(1u << (cid[i] & 15));
+    for (;;) {
+        uint8_t c = (uint8_t)(esp_random() & 15u);
+        if (!(used & (uint16_t)(1u << c))) return c;
+    }
+}
+
+bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
+{
+    if (ios) return send_pad(t, now, min_ms);
+    static bool reported[MAPPER_SLOTS], live[MAPPER_SLOTS];
+    static uint8_t cid[MAPPER_SLOTS];
+    static uint32_t scan_next;
+    static bool running;
+    static uint8_t pressure[MAPPER_SLOTS], contact_w[MAPPER_SLOTS], contact_h[MAPPER_SLOTS];
+
+    if (!tud_mounted()) {
+        memset(reported, 0, sizeof reported);
+        memset(live, 0, sizeof live);
+        memset(pressure, 0, sizeof pressure);
+        memset(contact_w, 0, sizeof contact_w);
+        memset(contact_h, 0, sizeof contact_h);
+        running = false;
+        return true;
+    }
+
+    // 掃描週期：鍵位設的 touch_ms 當檔位用（0 = 預設 8 ms），限制在 4..16 ms
+    uint32_t period = min_ms ? min_ms : STEALTH_SCAN_MS;
+    if (period < 4) period = 4;
+    if (period > 16) period = 16;
+    if (!running) { scan_next = now + period; running = true; }
+    if ((int32_t)(now - scan_next) < 0) return true;      // 還不到拍：先累積狀態，下一拍一起取樣
+
+    int32_t step = (int32_t)period + (int32_t)(esp_random() % 3u) - 1;   // ±1 tick 抖動
+    if ((esp_random() & 63u) == 0) step += (int32_t)period;               // 約 1.6% 偶發跳一拍（丟幀）
+    if (step < 1) step = 1;
+    scan_next = now + (uint32_t)step;
+
+    touch_report_t r;
+    memset(&r, 0, sizeof r);
+    bool any = false, was = false;
+    for (int i = 0; i < MAPPER_SLOTS; i++) {
+        bool down = t[i].down;
+        was |= reported[i];
+        // 新按下的手指：從 0..15 的空號裡隨機取一個 Contact ID（不再固定等於槽位號）
+        if (down && !reported[i] && !live[i]) { cid[i] = stealth_alloc_cid(cid, live); live[i] = true; }
+        if (!down && !reported[i]) continue;
+        if (r.count >= STEALTH_CONTACTS) break;           // 報告只裝得下 5 指（slot_limit 會先擋住）
+        r.c[r.count].flags = down ? 3u : 0u;              // bit0 Tip、bit1 In Range
+        if (down) {
+            if (!reported[i]) {
+                uint32_t n = esp_random();
+                pressure[i] = (uint8_t)(112 + (n % 56u));               // 新觸點：112..167
+                contact_w[i] = (uint8_t)(8 + ((n >> 8) & 3u));
+                contact_h[i] = (uint8_t)(8 + ((n >> 10) & 3u));
+            } else {
+                // 壓力不會每幀亂跳：一階平滑地往新目標靠，寬高偶爾微變
+                int target = 112 + (int)(esp_random() % 56u);
+                pressure[i] = (uint8_t)(((int)pressure[i] * 3 + target) / 4);
+                uint32_t n = esp_random();
+                if ((n & 31u) == 0) contact_w[i] = (uint8_t)(8 + ((n >> 8) & 3u));
+                if ((n & 31u) == 1) contact_h[i] = (uint8_t)(8 + ((n >> 10) & 3u));
+            }
+            r.c[r.count].pressure = pressure[i];
+            r.c[r.count].w = contact_w[i];
+            r.c[r.count].h = contact_h[i];
+        } else {
+            r.c[r.count].pressure = 0;
+            r.c[r.count].w = contact_w[i] ? contact_w[i] : 8;
+            r.c[r.count].h = contact_h[i] ? contact_h[i] : 8;
+        }
+        r.c[r.count].id = cid[i];
+        r.c[r.count].x = coord(t[i].x);
+        r.c[r.count].y = coord(t[i].y);
+        r.count++;
+        any |= down;
+    }
+    if (!any && !was) return true;                        // 沒有指、剛剛也沒指：這一拍不送
+    r.scan_time = (uint16_t)(esp_timer_get_time() / 100);  // 100 µs 單位，和移植來源一致
+    if (!tud_hid_n_ready(ITF_TOUCH) || !tud_hid_n_report(ITF_TOUCH, RID_TOUCH, &r, sizeof r)) return false;
+    for (int i = 0; i < MAPPER_SLOTS; i++) {
+        reported[i] = t[i].down;
+        if (!t[i].down) live[i] = false;                  // 抬起已送出，釋放 ID
+    }
+    return true;
+}
+#else
+bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
+{
+    return usb_send_touch_legacy(t, now, min_ms);
+}
+#endif
 
 static int32_t clamp(int32_t v, int32_t m) { return v < -m ? -m : v > m ? m : v; }
 

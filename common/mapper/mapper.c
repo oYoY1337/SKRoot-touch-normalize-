@@ -2,6 +2,10 @@
 #include <math.h>
 #include <string.h>
 
+#ifdef ESP_PLATFORM
+#include "esp_random.h"
+#endif
+
 #define JOY_START_PX   20.f     // 輪盤每次按下的起始點在中心這個半徑內隨機（設定畫面像素），同一個點按太多次有些遊戲會不認
 #define JOY_START_R    .15f     // 且不超過輪盤半徑的這個比例，固定輪盤的遊戲推的方向最多偏約 8°
 #define JOY_PUSH_MIN_MS 90      // 從中心推到底的時間，每次按下在此範圍內隨機
@@ -35,6 +39,36 @@
 
 static float frac(uint16_t v) { return v / 65535.0f; }
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+#ifdef ESP_PLATFORM
+// 硬件隨機數（xoshiro128**）：取代原本會被預測的 LCG（seed = seed*1664525 + 1013904223）。
+static inline uint32_t rotl32(uint32_t x, unsigned k) { return (x << k) | (x >> (32 - k)); }
+
+static uint32_t rng_next(mapper_t *m)
+{
+    uint32_t *s = m->rng;
+    if (!(s[0] | s[1] | s[2] | s[3])) {          // 還沒播種：自己補一次
+        esp_fill_random(s, sizeof m->rng);
+        if (!(s[0] | s[1] | s[2] | s[3])) s[0] = 1;
+    }
+    uint32_t result = rotl32(s[1] * 5u, 7) * 9u;
+    uint32_t t = s[1] << 9;
+    s[2] ^= s[0]; s[3] ^= s[1]; s[1] ^= s[2]; s[0] ^= s[3];
+    s[2] ^= t; s[3] = rotl32(s[3], 11);
+    return result;
+}
+#endif
+
+void mapper_seed(mapper_t *m)
+{
+#ifdef ESP_PLATFORM
+    esp_fill_random(m->rng, sizeof m->rng);
+    if (!(m->rng[0] | m->rng[1] | m->rng[2] | m->rng[3])) m->rng[0] = 1;
+    m->offset_seed = m->rng[0] ^ m->rng[1];
+#else
+    (void)m;
+#endif
+}
 
 void mapper_init(mapper_t *m)
 {
@@ -110,16 +144,34 @@ void panel_map_apply(const panel_map_t *m, float x, float y, float *px, float *p
 // 每段接觸只取一次圓內偏移。單位為畫面像素，避免寬高比拉伸。
 static float offset_sample(mapper_t *m)
 {
+#ifdef ESP_PLATFORM
+    return (float)(rng_next(m) >> 8) * (1.0f / 16777216.0f) - 1.0f;   // [−1, 1)
+#else
     m->offset_seed = m->offset_seed * 1664525u + 1013904223u;
     return (m->offset_seed >> 8) / 8388608.0f - 1.0f;
+#endif
 }
 
 static void disc_sample(mapper_t *m, float *x, float *y)
 {
+#ifdef ESP_PLATFORM
+    // 二維常態（σ = 0.42R）截斷在單位圓內：真人落點聚在中心，不是把圓盤均勻填滿
+    for (;;) {
+        float u1 = ((rng_next(m) >> 8) + 0.5f) / 16777216.0f;
+        float u2 = (float)(rng_next(m) >> 8) / 16777216.0f;
+        float rr = sqrtf(-2.0f * logf(u1)) * 0.42f;
+        if (rr > 0.98f) continue;
+        float th = 6.2831853f * u2;
+        *x = rr * cosf(th);
+        *y = rr * sinf(th);
+        return;
+    }
+#else
     do {
         *x = offset_sample(m);
         *y = offset_sample(m);
     } while (*x * *x + *y * *y > 1);
+#endif
 }
 
 static void contact_offset(mapper_t *m, const profile_t *p, float radius, float *dx, float *dy)
@@ -144,8 +196,14 @@ static void joy_segment(mapper_t *m, float gx, float gy, float bow, uint32_t len
 
 static uint32_t random_ms(mapper_t *m, uint32_t lo, uint32_t hi)
 {
+#ifdef ESP_PLATFORM
+    // 三角分佈：兩次均勻取樣取平均，峰值在區間中段（真人的按鍵/推動時間集中在平均附近）
+    uint32_t span = hi - lo + 1;
+    return lo + (((rng_next(m) % span) + (rng_next(m) % span)) / 2);
+#else
     offset_sample(m);
     return lo + (m->offset_seed >> 8) % (hi - lo + 1);
+#endif
 }
 
 static bool hand_ready(const mapper_t *m) { return m->hand && m->hand->n_push; }
@@ -230,8 +288,132 @@ static void joy_center(mapper_t *m, const profile_t *p)
     m->joy_cy = clampf(lo_y + v * (hi_y - lo_y), fminf(ry, .5f), fmaxf(1 - ry, .5f));
 }
 
+#ifdef ESP_PLATFORM
+// 隱蔽模式的搖杆：用 JoystickMotion 取代「smoothstep 弧線 + 小圓微動」的內建路徑。
+// 固定 8 ms 取樣；目標隨機轉向（50–90 ms）疊加 ±12°／±5% 的慢抖動（24–72 ms 過渡）。
+static void step_joystick_stealth(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint32_t now)
+{
+    float tx = mapper_code_down(in, p->joy_right) - mapper_code_down(in, p->joy_left);
+    float ty = mapper_code_down(in, p->joy_down) - mapper_code_down(in, p->joy_up);
+    touch_t *t = &m->touch[0];
+    float r = frac(p->joy_r) * p->screen_h;
+    bool idle = tx == 0 && ty == 0;
+    bool shift = (in->mods & 0x22) != 0;
+    if (p->sprint_toggle && shift && !m->shift_prev) m->sprint_latched = !m->sprint_latched;
+    m->shift_prev = shift;
+    bool sprint = p->sprint_toggle ? m->sprint_latched : shift;
+
+    if (idle) {
+        if (!t->down) return;
+        if (m->joy_sprint) {
+            // 奔跑中放開：目標改回中心，等它平滑回中再加 JOY_CENTER_MS 的停留，然後抬指
+            if (m->joy_tx != 0.f || m->joy_ty != 0.f) {
+                jm_aim(&m->jm, 0.f, 0.f, now);
+                m->joy_tx = m->joy_ty = 0.f;
+                m->joy_seg_ms = now;
+            }
+            if (jm_sample_due(&m->jm, now)) {
+                jm_offset_t o = jm_position(&m->jm, now, 0);
+                m->joy_px = o.x; m->joy_py = o.y;
+            }
+            t->x = clampf(m->joy_cx + m->joy_dx + m->joy_px * r / p->screen_w, 0, 1);
+            t->y = clampf(m->joy_cy + m->joy_dy + m->joy_py * r / p->screen_h, 0, 1);
+            if (now - m->joy_seg_ms >= (uint32_t)m->jm.duration + JOY_CENTER_MS) {
+                t->down = false;
+                m->joy_px = m->joy_py = 0;
+                m->joy_sprint = false;
+            }
+            return;
+        }
+        t->down = false;
+        m->joy_px = m->joy_py = 0;
+        m->joy_tx = m->joy_ty = 0;
+        return;
+    }
+
+    bool sprinting = false;
+    if (p->sprint_percent && ty < 0 && sprint && r > 0) {
+        float reach = fmaxf(1, fminf(p->sprint_percent / 100.f, m->joy_cy * p->screen_h / r));
+        float a = (tx != 0) * p->sprint_angle * 0.0174533f;
+        tx = tx * reach * sinf(a);
+        ty = -reach * cosf(a);
+        sprinting = true;
+    } else if (tx != 0 && ty != 0) {
+        tx *= 0.7071f; ty *= 0.7071f;
+    }
+
+    bool use_hand = hand_ready(m);
+    bool press = !t->down;
+    if (press) {
+        joy_center(m, p);
+        // 擬人化：每次按下推出距離不同（0.90–1.00），不是每次都推到滿刻度
+        m->joy_reach = 0.90f + (float)(esp_random() % 11u) * 0.01f;
+        contact_offset(m, p, fminf(JOY_START_PX, r * JOY_START_R), &m->joy_dx, &m->joy_dy);
+        m->joy_px = m->joy_py = 0;
+        jm_options_t opts;
+        jm_default_options(&opts);
+        jm_begin(&m->jm, now, esp_random(), &opts);
+        m->joy_tx = m->joy_ty = 0;
+        m->joy_push_end = now + random_ms(m, JOY_PUSH_MIN_MS, JOY_PUSH_MAX_MS);
+        m->joy_ta = m->joy_tb = -1;
+    }
+    if (press || tx != m->joy_tx || ty != m->joy_ty) {
+        if (use_hand) {
+            // 真實手指底座：用 APP/網頁錄的推出、轉向軌跡（hand_segment 會設定 joy_gx/joy_gy 等）
+            int32_t rest = (int32_t)(m->joy_push_end - now);
+            hand_segment(m, tx, ty, sprinting, press ? 0u : (rest > 0 && rest <= 1500 ? (uint32_t)rest : 0u), now);
+        } else {
+            float target_scale = sprinting ? 1.f : m->joy_reach;
+            jm_aim(&m->jm, tx * target_scale, ty * target_scale, now);
+        }
+        m->joy_tx = tx; m->joy_ty = ty;
+        m->joy_sprint = sprinting;
+    }
+    if (use_hand) {
+        // 先由 hand 軌跡算基準位置（每 1 ms），再疊 JoystickMotion 的角度/半徑抖動
+        bool at_target = now - m->joy_seg_ms >= m->joy_seg_len;
+        if (at_target) {
+            m->joy_px = m->joy_gx;
+            m->joy_py = m->joy_gy;
+        } else {
+            float u = (now - m->joy_seg_ms) / (float)m->joy_seg_len;
+            float k = u * u * (3 - 2 * u), side = 0.f;
+            if (m->joy_ta >= 0 && m->joy_ta < m->hand->n && m->joy_tb < m->hand->n) {
+                hand_at(m, u, &k, &side);
+                side *= m->joy_tside;
+            }
+            float ex = m->joy_gx - m->joy_fx, ey = m->joy_gy - m->joy_fy;
+            float x = m->joy_fx + k * ex - side * ey, y = m->joy_fy + k * ey + side * ex;
+            float limit = fmaxf(1, fmaxf(hypotf(m->joy_fx, m->joy_fy), hypotf(m->joy_gx, m->joy_gy)));
+            float over = fmaxf(1, hypotf(x, y) / limit);
+            m->joy_px = x / over;
+            m->joy_py = y / over;
+        }
+        float base_len = hypotf(m->joy_px, m->joy_py);
+        jm_offset_t o = jm_apply_jitter(&m->jm, now, at_target ? 1 : 0, m->joy_px, m->joy_py, sprinting);
+        float len = hypotf(o.x, o.y);
+        float maxr = fmaxf(1.05f, base_len * 1.1f);
+        if (len > maxr && len > 0) { o.x *= maxr / len; o.y *= maxr / len; }
+        m->joy_px = o.x; m->joy_py = o.y;
+    } else if (jm_sample_due(&m->jm, now)) {
+        jm_offset_t o = jm_position(&m->jm, now, sprinting);
+        float len = hypotf(o.x, o.y);
+        float maxr = fmaxf(1.05f, hypotf(tx, ty) * 1.1f);
+        if (len > maxr && len > 0) { o.x *= maxr / len; o.y *= maxr / len; }
+        m->joy_px = o.x; m->joy_py = o.y;
+    }
+    t->down = true;
+    t->x = clampf(m->joy_cx + m->joy_dx + m->joy_px * r / p->screen_w, 0, 1);
+    t->y = clampf(m->joy_cy + m->joy_dy + m->joy_py * r / p->screen_h, 0, 1);
+}
+#endif
+
 static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint32_t now)
 {
+#ifdef ESP_PLATFORM
+    step_joystick_stealth(m, p, in, now);
+    return;
+#endif
     float tx = mapper_code_down(in, p->joy_right) - mapper_code_down(in, p->joy_left);
     float ty = mapper_code_down(in, p->joy_down) - mapper_code_down(in, p->joy_up);
     touch_t *t = &m->touch[0];

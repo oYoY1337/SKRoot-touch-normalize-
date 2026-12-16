@@ -7,6 +7,7 @@
 #include "hand.h"
 #include "tinyusb.h"
 #include "version.h"
+#include "stealth.h"
 
 static QueueHandle_t key_events;
 static volatile uint8_t cursor_ms = 4;          // 送出游標位置的間隔，預設 120 幀 × 2
@@ -141,7 +142,11 @@ void applink_start(void)
 {
     key_events = xQueueCreate(32, 2);
     assert(key_events);
+#if STEALTH_MODE
+    (void)app_task;                    // 隱蔽模式沒有 vendor 接口：不啟動 APP 通訊任務
+#else
     xTaskCreatePinnedToCore(app_task, "app", 4096, NULL, 4, NULL, 0);
+#endif
 }
 
 void applink_key_event(uint8_t code, bool down)

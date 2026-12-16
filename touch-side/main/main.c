@@ -23,6 +23,7 @@
 #include "usb.h"
 #include "usbid.h"
 #include "web.h"
+#include "stealth.h"
 
 static const char *TAG = "touch";
 
@@ -672,7 +673,7 @@ void app_main(void)
     lock = xSemaphoreCreateMutex();
     assert(lock);
     mapper_init(&mapper);
-    mapper.offset_seed = (uint32_t)esp_timer_get_time();
+    mapper_seed(&mapper);                 // 硬件真隨機播種（取代 esp_timer 的低熵種子）
     mapper.hand = &hand;
     load_profile();
     load_hand();
@@ -690,6 +691,9 @@ void app_main(void)
         mapper.catchup_window = 3;          // 起步、換手累積的位移 3 步補完（原本 12 步，iOS 起步慢半拍）
         mapper.cursor_system = true;        // 遊戲游標用 AssistiveTouch 的系統指標（iPhone 上沒有 APP 畫游標）
     }
+#if STEALTH_MODE
+    if (!ios) mapper.slot_limit = STEALTH_CONTACTS;   // 隱蔽模式報告只裝得下 5 指（usb.c）
+#endif
     usb_init(ios, app_usb_options());
     if (usb_fresh_serial()) ESP_LOGI(TAG, "USB 序號每次插電更換，這次是 %s（重啟原因 %d）", usb_fresh_serial(), esp_reset_reason());
     ESP_LOGI(TAG, "輸出模式：%s", ios ? "iOS（滑鼠+觸控板，手機要開「輔助使用 → 縮放」）" : "Android（觸控螢幕）");

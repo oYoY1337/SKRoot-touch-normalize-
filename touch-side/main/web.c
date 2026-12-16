@@ -78,9 +78,9 @@ static esp_err_t send_text(httpd_req_t *r, const char *type, const char *start, 
     return httpd_resp_send(r, start, end - start - 1);       // EMBED_TXTFILES 在結尾多加了 \0
 }
 
-static esp_err_t get_html(httpd_req_t *r) { used(); return send_text(r, "text/html; charset=utf-8", html_start, html_end); }
-static esp_err_t get_hand_js(httpd_req_t *r) { return send_text(r, "application/javascript; charset=utf-8", hand_js_start, hand_js_end); }
-static esp_err_t get_js(httpd_req_t *r) { return send_text(r, "application/javascript; charset=utf-8", js_start, js_end); }
+static esp_err_t get_html(httpd_req_t *r) { ESP_LOGI("web", "GET /CHY.html"); used(); return send_text(r, "text/html; charset=utf-8", html_start, html_end); }
+static esp_err_t get_hand_js(httpd_req_t *r) { ESP_LOGI("web", "GET /hand.js"); return send_text(r, "application/javascript; charset=utf-8", hand_js_start, hand_js_end); }
+static esp_err_t get_js(httpd_req_t *r) { ESP_LOGI("web", "GET /profile.js"); return send_text(r, "application/javascript; charset=utf-8", js_start, js_end); }
 
 
 static esp_err_t send_json(httpd_req_t *r, const char *s)
@@ -93,6 +93,7 @@ static esp_err_t send_json(httpd_req_t *r, const char *s)
 // 其他網址一律轉到編輯頁，打錯大小寫或只打 IP 也進得來
 static esp_err_t not_found(httpd_req_t *r, httpd_err_code_t err)
 {
+    ESP_LOGW("web", "404 %s", r->uri);
     httpd_resp_set_status(r, "302 Found");
     httpd_resp_set_hdr(r, "Location", "/CHY.html");
     return httpd_resp_send(r, NULL, 0);
@@ -201,6 +202,7 @@ static esp_err_t get_poll(httpd_req_t *r)
 
 static esp_err_t get_info(httpd_req_t *r)
 {
+    ESP_LOGI("web", "GET /api/info");
     char out[640];
     unsigned opts = app_usb_options();
     uint32_t d[6];
@@ -397,6 +399,7 @@ static bool net_init(void)
     httpd_handle_t srv;
     TRY(httpd_start(&srv, &cfg));
     const httpd_uri_t uris[] = {
+        {.uri = "/", .method = HTTP_GET, .handler = get_html},
         {.uri = "/CHY.html", .method = HTTP_GET, .handler = get_html},
         {.uri = "/profile.js", .method = HTTP_GET, .handler = get_js},
         {.uri = "/hand.js", .method = HTTP_GET, .handler = get_hand_js},

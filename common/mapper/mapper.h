@@ -4,6 +4,7 @@
 #include "kmlink.h"
 #include "profile.h"
 #include "hand.h"
+#include "joystick_motion.h"
 
 #define MAPPER_SLOTS 8             // 0 搖桿，1 視角，2..7 按鍵（雙指接力時 2 也給視角）
 
@@ -30,6 +31,8 @@ typedef struct {
     uint8_t session;
     uint16_t base_x, base_y, base_wheel;
     uint32_t offset_seed;
+    uint32_t rng[4];               // 真随机數狀態（xoshiro128**，ESP_PLATFORM 下使用；見 mapper_seed）
+    joystick_motion_t jm;          // JoystickMotion 搖杆模型（ESP_PLATFORM 下用）
     uint8_t slot_limit;            // 按鍵最多用到第幾槽（不含），預設 MAPPER_SLOTS；iOS 觸控板 7 指、留一格墊底，設成 6
     // 雙指接力的交接時間（毫秒）：新指按下後至少等 relay_min 才放開舊指，平常重疊 relay_short..relay_long（隨機）。
     // 預設照 Android 調；iOS 的觸控經縮放轉換，新指的按下晚一點才到遊戲，要重疊久一點
@@ -69,6 +72,8 @@ typedef struct {
 } mapper_t;
 
 void mapper_init(mapper_t *m);
+// 用硬件真隨機數給映射層的隨機源播種（ESP_PLATFORM 下有效；電腦端測試沿用 offset_seed 的 LCG）
+void mapper_seed(mapper_t *m);
 // 鬆開全部手指（斷線、換設定、進入編輯時呼叫）。不改變遊戲/鼠標模式。
 void mapper_release(mapper_t *m);
 // 約每 1ms 呼叫一次
