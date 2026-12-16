@@ -41,9 +41,9 @@
   - 间隔 20–50ms、转向耗时 50–90ms、到位后抖动间隔 20–50ms、过渡 24–72ms；
   - 内部使用 xorshift32，叠加约 ±0.25% 半径的微颤。
 
-### 3. 板载网页（简体中文）
+### 3. 板载网页
 
-- `touch-side/web/CHY.html`、`profile.js`、`hand.js` 全部改为简体中文，`<html lang="zh-Hans">`，页面标题为「键鼠映射」；
+- `touch-side/web/CHY.html`、`profile.js`、`hand.js` ，`<html lang="zh-Hans">`，页面标题为「键鼠映射」；
 - 键位配置与手型编辑都在网页内完成，不再依赖手机 APP；
 - `web.c` 增加 `/` 到 `get_html` 的显式路由，并保留 `/CHY.html`、`/api/info` 等路由。
 
@@ -59,8 +59,8 @@
 
 版本下载见仓库 Releases：
 
-- v1.2.0（实测稳定版）
-- v1.2.1（功能相同，作者署名 `deepseek`）
+
+- v1.2.1（实测稳定版）
 - v1.3.0（预发布：新增 `input_register_device` 前置钩子，尚未实机验证）
 
 ## 使用流程
