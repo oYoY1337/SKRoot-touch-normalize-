@@ -1,6 +1,6 @@
-# SKRoot touch-normalize 模块
+# SKRoot 外接触摸屏身份归一化模块
 
-配套 ESP32-S3 外接触控板的 SKRoot Pro 内核模块：在 Android InputReader 读取之前，把外接 USB HID 触摸屏的 `input_dev` 身份改成手机内置 `touchpanel` 的身份。
+配套 ESP32-S3 外接触控板的 SKRoot Pro 内核模块：在安卓输入读取器（InputReader）读取之前，把外接 USB HID 触摸屏的 `input_dev` 身份改成手机内置 `touchpanel` 的身份。
 
 > 仅供自有设备/授权测试环境使用。
 
@@ -10,7 +10,7 @@
 - 遍历内核 `input_dev_list`，找到内置 `touchpanel` 和外接 `222a:0001`；
 - 复制内置屏的 `id`（bus/vendor/product/version）、`name/phys/uniq` 指针；
 - 复制 `propbit`、`evbit`、`keybit`、`mscbit`（不复制 `absbit`/`absinfo`，避免未初始化轴干扰触摸）；
-- `input_register_device` 前置 Hook：新的 USB 触摸屏注册前就地修改，避免热插拔时 InputReader 抢先读到旧身份；
+- `input_register_device` 前置钩子：新的 USB 触摸屏注册前就地修改，避免热插拔时安卓输入读取器抢先读到旧身份；
 - 保留 200ms 轮询作为兜底；
 - 调试日志写到 `/data/local/tmp/touch_normalize.log`（发布前可移除 `log_line` 中的文件写入）。
 
@@ -18,7 +18,7 @@
 
 - v1.2.0：开机扫描 + 热插拔轮询，能力位图对齐，已在手机实测（`IsExternal:false`，`Classes/Sources/KeyLayout` 同内置）。
 - v1.2.1：功能与 v1.2.0 相同，作者署名改为 `deepseek`。
-- v1.3.0：增加 `input_register_device` 前置 Hook（框架同 TouchSpoof.kpm）；已编译，尚未实机验证。
+- v1.3.0：增加 `input_register_device` 前置钩子（实现方式参考 TouchSpoof.kpm）；已编译，尚未实机验证。
 
 ## 下载
 

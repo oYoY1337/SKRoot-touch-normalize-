@@ -1,8 +1,8 @@
-// SKRoot Pro kernel module: normalize the external ESP32-S3 touchscreen's
-// input_dev identity to match the phone's built-in touchpanel.
+// SKRoot Pro 内核模块：把外接 ESP32-S3 触摸屏的 input_dev 身份
+// 归一化为手机内置 touchpanel 的身份。
 //
-// Runs early at boot (before Zygote/InputReader) and also keeps a tiny
-// background loop so a later USB hot-plug gets the same patch.
+// 在开机早期（Zygote/InputReader 之前）运行，并保留一个小型后台循环，
+// 让之后 USB 热插拔的设备也能得到同样的处理。
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -89,7 +89,7 @@ static void copy_cap(uint64_t builtin_dev, uint64_t ext_dev, uint32_t off, uint3
     log_line("cap %s (%u bytes): %s\n", name, size, to_string(e).c_str());
 }
 
-// 0 = patched now, 4 = builtin not found, 5 = external not present (already patched or unplugged)
+// 返回值：0 = 本次已处理，4 = 未找到内置屏，5 = 外接屏不在列表（已处理或未接入）
 static int try_patch(bool dump)
 {
     uint64_t head = 0;
@@ -166,7 +166,7 @@ static std::vector<uint8_t> build_input_register_hook(void)
     Label skip = a->newLabel();
     a->cbz(x0, skip);
     a->ldr(w1, ptr(x0, (int32_t)off_id));
-    aarch64_asm_mov_w(a, w2, 0x222a0003u);   // bus=USB(3), vendor=0x222a
+    aarch64_asm_mov_w(a, w2, 0x222a0003u);   // 总线=USB(3)，厂商=0x222a
     a->cmp(w1, w2);
     a->b(CondCode::kNE, skip);
 

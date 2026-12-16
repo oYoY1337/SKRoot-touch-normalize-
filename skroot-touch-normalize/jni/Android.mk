@@ -1,3 +1,4 @@
+# SKRoot 外接触摸屏身份归一化模块的安卓构建配置
 LOCAL_PATH := $(call my-dir)
 
 include $(CLEAR_VARS)
