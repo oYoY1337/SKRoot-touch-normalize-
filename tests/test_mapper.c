@@ -12,6 +12,9 @@ static uint32_t now;
 static void step(int n) { while (n--) mapper_step(&M, &P, &S, ++now); }
 static int downs(void) { int c = 0; for (int i = 0; i < MAPPER_SLOTS; i++) c += M.touch[i].down; return c; }
 static bool near(float a, float b) { return fabsf(a - b) < 0.003f; }
+// 按著的按鍵手指（剛放開的手指會輪流歇著，不一定是第 2 槽）；沒有就回傳空的
+static touch_t key_finger(void) { for (int i = 2; i < MAPPER_SLOTS; i++) if (M.touch[i].down) return M.touch[i]; return (touch_t){0}; }
+#define KEY key_finger()
 static void reset(void) { mapper_init(&M); memset(&S, 0, sizeof S); step(2); }
 #define F(v) ((uint16_t)((v) * 65535))
 // 輪盤觸點是否在指定方向的末端附近（起步偏移 3 px + 微動範圍直徑 10 px）
@@ -533,55 +536,91 @@ int main(void)
         profile_t keep = P; P = B; reset();
         #define AT(t, X, Y) (fabsf((t).x - (X)) < .006f && fabsf((t).y - (Y)) < .006f)
         for (int round = 0; round < 3; round++) {
-            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(M.touch[2], .3f, .3f));   // 打開
+            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(KEY, .3f, .3f));   // 打開
             step(200); assert(!downs());                                                     // 按住也只點一下
             S.keys[0] = 0; step(5);
-            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(M.touch[2], .7f, .2f));   // 關閉
+            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(KEY, .7f, .2f));   // 關閉
             step(30); assert(!downs());
             S.keys[0] = 0; step(5);
         }
         S.keys[0] = 0x2B; step(1); S.keys[0] = 0; step(30);                                 // 打開後鍵鼠斷線
         assert(M.bag_open >> bi & 1);
-        mapper_release(&M); S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .7f, .2f));   // 斷線後仍記得要關閉
+        mapper_release(&M); S.keys[0] = 0x2B; step(1); assert(AT(KEY, .7f, .2f));   // 斷線後仍記得要關閉
         S.keys[0] = 0; step(30);
         // 打開背包同時叫出游標（從設定的位置出現），關閉時一起收起
         reset(); M.cursor_enabled = true;
-        S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .3f, .3f)); step(5); assert(M.cursor_active && near(M.cursor_x, .5f) && near(M.cursor_y, .5f));
+        S.keys[0] = 0x2B; step(1); assert(AT(KEY, .3f, .3f)); step(5); assert(M.cursor_active && near(M.cursor_x, .5f) && near(M.cursor_y, .5f));
         S.keys[0] = 0; step(30);
         S.x += 240; step(1); assert(near(M.cursor_x, .6f));
-        S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .7f, .2f)); step(5); assert(!M.cursor_active && !M.cursor_on);
+        S.keys[0] = 0x2B; step(1); assert(AT(KEY, .7f, .2f)); step(5); assert(!M.cursor_active && !M.cursor_on);
         S.keys[0] = 0; step(30);
         S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(5); assert(M.cursor_active);   // 單獨呼出游標不影響背包
-        S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .3f, .3f)); step(5); assert(M.cursor_active);
+        S.keys[0] = 0x2B; step(1); assert(AT(KEY, .3f, .3f)); step(5); assert(M.cursor_active);
         S.keys[0] = 0; step(30);
         S.keys[0] = 0x2B; step(1); step(5); assert(!M.cursor_active); S.keys[0] = 0; step(30);
         // 按住模式：按住打開背包並叫出游標，放開就關閉、游標收起
         P.nodes[bi].flags = NF_BAG_HOLD; reset(); M.cursor_enabled = true;
         for (int round = 0; round < 3; round++) {
-            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(M.touch[2], .3f, .3f)); step(5); assert(M.cursor_active);
-            step(300); assert(M.cursor_active && (M.bag_open >> bi & 1) && !M.touch[2].down);   // 按住期間不再點
-            S.keys[0] = 0; step(1); assert(AT(M.touch[2], .7f, .2f) && M.touch[2].down); step(5); assert(!M.cursor_active);
+            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(KEY, .3f, .3f)); step(5); assert(M.cursor_active);
+            step(300); assert(M.cursor_active && (M.bag_open >> bi & 1) && !KEY.down);   // 按住期間不再點
+            S.keys[0] = 0; step(1); assert(AT(KEY, .7f, .2f) && KEY.down); step(5); assert(!M.cursor_active);
             step(30); assert(!downs() && !(M.bag_open >> bi & 1));
         }
         S.keys[0] = 0x2B; step(3); S.keys[0] = 0; step(1);                   // 很快放開：等「開」點完才點「關」
-        assert(AT(M.touch[2], .3f, .3f));
+        assert(AT(KEY, .3f, .3f));
         step(30); assert(!(M.bag_open >> bi & 1)); step(30); assert(!downs());
         P.nodes[bi].flags = 0;
+        // 關背包時鼠標一直在動：等背包畫面收掉，視角手指才按下（否則落在背包上，遊戲不當視角，卡住）；
+        // 之後全部放開一次再按，位移不丟。三種換手方式、有沒有懸浮窗、切換和按住都一樣
+        for (int mode = LOOK_SINGLE; mode <= LOOK_STEADY; mode++) for (int k = 0; k < 4; k++) {
+            P.look_mode = mode; P.nodes[bi].flags = k & 1 ? NF_BAG_HOLD : 0;
+            reset(); M.cursor_enabled = k & 2;
+            #define LOOKING (M.touch[1].down || (mode == LOOK_RELAY && M.touch[2].down))
+            for (int i = 0; i < 100; i++) { S.x += 3; step(1); }
+            assert(LOOKING);
+            S.keys[0] = 0x2B; for (int i = 0; i < 60; i++) { S.x += 3; step(1); }
+            if (!(k & 1)) { S.keys[0] = 0; step(60); S.keys[0] = 0x2B; } else S.keys[0] = 0;
+            S.x += 3; step(1);                                              // 這一步點「關」
+            int first = 0, up = 0, longest = 0;
+            for (int i = 1; i <= 1000; i++) {
+                S.x += 3; if (i == 40) S.keys[0] = 0;
+                step(1);
+                if (LOOKING) { if (!first) first = i; up = 0; }
+                else if (first && i > 500 && ++up > longest) longest = up;
+            }
+            assert(first >= 170 && first <= 185);
+            assert(longest >= 17 && longest <= 24);                         // 重按：放開略多於一幀
+            for (int i = 0; i < 400; i++) { S.x += 3; step(1); assert(mode != LOOK_RELAY || LOOKING); }   // 只重按一次
+            S.keys[0] = 0x2B; step(1); S.keys[0] = 0; step(30);              // 再打開：照樣立刻叫出游標
+            if (k & 2) assert(k & 1 ? !M.cursor_active : M.cursor_active);
+            #undef LOOKING
+        }
+        P.look_mode = keep.look_mode; P.nodes[bi].flags = 0;
         M.cursor_enabled = false;
         #undef AT
         P = keep;
     }
 
-    // iOS 系統指標：游標期間不出觸點，位移和左鍵交給呼叫端當滑鼠送
+    // iOS 系統指標（方案 B 絕對座標游標）：游標期間不出觸點，同步更新 cursor_x/y（支援自訂起點、cursor_seq 與游標靈敏度）
     reset(); M.cursor_system = true; M.cursor_enabled = true;
-    S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(6); assert(M.cursor_active);
+    P.cursor_x = F(.75); P.cursor_y = F(.35);
+    uint32_t seq0 = M.cursor_seq;
+    S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(6);
+    assert(M.cursor_active && M.cursor_seq == seq0 + 1 && near(M.cursor_x, .75f) && near(M.cursor_y, .35f));
     S.x += 7; S.y -= 3; step(1); assert(M.mouse_dx == 7 && M.mouse_dy == -3 && !downs());
     step(1); assert(M.mouse_dx == 0 && M.mouse_dy == 0);
+    P.cursor_sens = 512; S.x += 120; S.y += 54; step(1);              // iOS 同樣支援 2 倍游標靈敏度（2400x1080 下各走 +10%）
+    assert(near(M.cursor_x, .75f + 7.f / 2400 + .1f) && near(M.cursor_y, .35f - 3.f / 1080 + .1f));
+    P.cursor_sens = 0;
     S.buttons = 1; step(1); assert(M.mouse_buttons == 1 && !downs());
     S.buttons = 0; step(1); assert(M.mouse_buttons == 0);
     S.keys[1] = 0x35; step(1); S.keys[1] = 0; S.buttons = 1; step(6);       // 收起游標：左鍵回到鍵位，不再送滑鼠
     assert(!M.cursor_active && M.mouse_buttons == 0);
-    S.buttons = 0; step(2); reset(); M.cursor_system = false;
+    S.buttons = 0; step(2);
+    S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(6);                      // 再次呼出：回到自訂十字起點且 cursor_seq 遞增
+    assert(M.cursor_active && M.cursor_seq == seq0 + 2 && near(M.cursor_x, .75f) && near(M.cursor_y, .35f));
+    P.cursor_x = P.cursor_y = F(.5);
+    reset(); M.cursor_system = false;
 
     // 多功能鍵：短按 = 點擊；長按後鼠標拖動同一根手指（不超過半徑），視角暫停，放開時抬起
     P.nodes[5] = (profile_node_t){NODE_MENU, 0x15, F(.6), F(.5), F(.1), 512, 0, 0, 0, 0};   // 半徑 = 10% 螢幕高 = 108 px，靈敏度 2
@@ -592,6 +631,7 @@ int main(void)
     assert(hypotf((c0.x - .6f) * 2400, (c0.y - .5f) * 1080) <= 5.01f);
     step(40); S.keys[0] = 0; step(1); assert(downs() == 0);              // 短按：點一下
     S.keys[0] = 0x15; S.x += 30; step(1); step(100);
+    for (int i = 2; i < MAPPER_SLOTS; i++) if (M.touch[i].down) ms_slot = i;
     assert(M.touch[1].down && !M.menu_active);                           // 按住前 200 ms 鼠標仍是視角
     step(120); assert(M.menu_active && !M.touch[1].down);
     c0 = M.touch[ms_slot];
@@ -708,8 +748,622 @@ int main(void)
         P = keep;
     }
 
+    // 快速換鍵：放開 A 和按下 B 落在同一次鍵盤回報裡。B 要用另一根手指，否則手機看不到抬起，以為是同一根手指滑過去，B 沒反應
+    {
+        profile_t keep = P;
+        for (int mode = LOOK_SINGLE; mode <= LOOK_STEADY; mode++) for (int limit = 6; limit <= MAPPER_SLOTS; limit += 2) {
+            P.look_mode = mode; P.node_count = 12;
+            for (int k = 0; k < 12; k++) P.nodes[k] = (profile_node_t){NODE_HOLD, 0x1E + k, F(.05f + k * .05f), F(.3f), 0, 0, 0, 0, 0, 0};
+            const int first = 2 + (mode == LOOK_RELAY);
+            reset(); M.slot_limit = limit;
+            S.keys[0] = 0x1E; step(30);
+            bool was[MAPPER_SLOTS]; for (int i = 0; i < MAPPER_SLOTS; i++) was[i] = M.touch[i].down;
+            S.keys[0] = 0x1F; step(1);
+            int n = 0;
+            for (int i = first; i < MAPPER_SLOTS; i++) { assert(!(was[i] && M.touch[i].down)); n += M.touch[i].down; }
+            assert(n == 1);                                       // 有空的手指就不延遲
+            S.keys[0] = 0; step(60); assert(!downs());
+
+            // 隨機連打：同一根手指放開到再按下至少 4 ms；還按著的鍵最後都按得到
+            uint32_t up[MAPPER_SLOTS] = {0}; bool prev[MAPPER_SLOTS] = {0};
+            for (int i = 0; i < MAPPER_SLOTS; i++) up[i] = now - 100;
+            for (int r = 0; r < 20000; r++) {
+                int cnt = rand() % (limit - first + 1), base = rand() % 6;
+                for (int k = 0; k < 6; k++) S.keys[k] = k < cnt ? 0x1E + base + k : 0;
+                for (int t = rand() % 40 + 30; t; t--) {
+                    step(1);
+                    for (int i = first; i < MAPPER_SLOTS; i++) {
+                        if (M.touch[i].down && !prev[i]) assert(now - up[i] >= 4);
+                        if (!M.touch[i].down && prev[i]) up[i] = now;
+                        prev[i] = M.touch[i].down;
+                    }
+                }
+                assert(downs() == cnt);
+            }
+            memset(S.keys, 0, sizeof S.keys); step(60);
+        }
+        P = keep;
+    }
+
+    // 錄過手勢時，奔跑中放開方向鍵 1 ms 又按回來：輪盤觸點不能變成無效數字（以前會跳到角落）
+    {
+        profile_t keep = P; hand_t h = {.n = 2, .n_push = 1, .n_turn = 1, .drift_r = .02f, .drift_ms = 200, .push_scale = 1, .turn_scale = 1};
+        for (int i = 0; i < 2; i++) {
+            h.s[i].type = i; h.s[i].ms = 100; h.s[i].dist = 1;
+            for (int k = 0; k < HAND_POINTS; k++) h.s[i].along[k] = (k + 1) / (float)HAND_POINTS;
+        }
+        P.sprint_percent = 180;
+        for (int t = 1; t < 400; t++) {                           // 奔跑推到底的任何一刻放開 1 ms 又按回來
+            reset(); M.hand = &h; S.mods = 2; S.keys[0] = 0x1A; step(t);
+            S.keys[0] = 0; step(1); S.keys[0] = 0x1A;
+            for (int i = 0; i < 600; i++) { step(1); assert(isfinite(M.joy_px) && isfinite(M.joy_py)); }
+            assert(M.touch[0].down && hypotf(M.joy_px, M.joy_py) > 1.5f);       // 仍推在奔跑鈕上
+        }
+        P = keep; reset();
+    }
+
     // S3-A 重啟：不能產生跳動
     reset(); S.session = 9; S.x = 30000; step(3); assert(!M.touch[1].down);
+
+    // 擬真 360° 移動輪盤（路徑 1+2：JOY_CRISP / JOY_NATURAL / JOY_DEEP + hand_t 融合）
+    {
+        profile_t keep = P;
+        P.sprint_percent = 0; P.sprint_toggle = false;
+
+        // 1. 三檔推桿偏角散佈遞增、平均不偏斜、半徑大跨度不重合（自然檔跨度 >0.35 R）且保底滿跑速，mapper_release 保留 joy_style
+        float stds[4] = {0};
+        for (uint8_t st = JOY_CRISP; st <= JOY_DEEP; st++) {
+            float sum = 0, sum2 = 0, rmin = 9, rmax = 0;
+            const int N = 160;
+            for (int n = 0; n < N; n++) {
+                reset(); M.joy_style = st; M.offset_seed = (uint32_t)(n * 104729u + st * 97u + 7u);
+                mapper_release(&M); assert(M.joy_style == st);
+                S.keys[0] = 0x1A; step(1);
+                assert(M.touch[0].down && M.joy_px == 0 && M.joy_py == 0);
+                step(220);
+                float a = atan2f(M.joy_px, -M.joy_py);   // 相對正上方 (0, -1) 的偏角
+                float rr = hypotf(M.joy_px, M.joy_py);
+                sum += a; sum2 += a * a;
+                if (rr < rmin) rmin = rr;
+                if (rr > rmax) rmax = rr;
+                S.keys[0] = 0; step(30); assert(!M.touch[0].down);
+            }
+            float mean = sum / N, var = fmaxf(0.f, sum2 / N - mean * mean);
+            stds[st] = sqrtf(var);
+            assert(fabsf(mean) < 0.065f && rmin >= 0.44f);
+            if (st >= JOY_NATURAL) assert(rmax - rmin > 0.35f);
+        }
+        printf("擬真輪盤推桿偏角標準差：競技 %.2f°、自然 %.2f°、深度 %.2f°\n",
+               stds[JOY_CRISP] * 57.2958f, stds[JOY_NATURAL] * 57.2958f, stds[JOY_DEEP] * 57.2958f);
+        assert(stds[JOY_CRISP] > 0.020f && stds[JOY_NATURAL] > stds[JOY_CRISP] * 1.35f && stds[JOY_DEEP] > stds[JOY_NATURAL] * 1.20f);
+
+        // 2. 開啟奔跑下 WASD 連續多圈旋轉：徹底打破同心圓重合（半徑跨度 >0.55 R，橫跨圈內與圈外）且全程四階平滑無尖角折返
+        {
+            static const uint8_t cseq[8][2] = {
+                {0x1A, 0}, {0x1A, 0x07}, {0x07, 0}, {0x16, 0x07},
+                {0x16, 0}, {0x16, 0x04}, {0x04, 0}, {0x1A, 0x04}
+            };
+            P.sprint_percent = 175;
+            reset(); M.joy_style = JOY_NATURAL; M.offset_seed = 424242u;
+            S.mods = 2; S.keys[0] = 0x1A; S.keys[1] = 0; step(180);
+            float c_rmin = 9, c_rmax = 0, pvx = M.joy_vx, pvy = M.joy_vy;
+            for (int k = 1; k <= 32; k++) {
+                S.keys[0] = cseq[k % 8][0]; S.keys[1] = cseq[k % 8][1];
+                for (int t = 0; t < 64; t++) {
+                    step(1);
+                    float rr = hypotf(M.joy_px, M.joy_py);
+                    if (k >= 2) { c_rmin = fminf(c_rmin, rr); c_rmax = fmaxf(c_rmax, rr); }
+                    // 驗證無單步速度瞬跳尖角（加速度受四階錨點約束）
+                    assert(hypotf(M.joy_vx - pvx, M.joy_vy - pvy) < 0.025f);
+                    pvx = M.joy_vx; pvy = M.joy_vy;
+                }
+            }
+            assert(c_rmin < 0.88f && c_rmax > 1.18f && (c_rmax - c_rmin) > 0.55f);
+            S.keys[0] = S.keys[1] = 0; S.mods = 0; step(120);
+            P.sprint_percent = 0;
+        }
+
+        // 2b. 按住單一方向穩態：既有指腹活體微顫（不死點），又自動收斂在 <10px 內（遠低於 Android 24px 三指手勢閾值），且推出峰值速度溫和擬真
+        for (int st = JOY_CRISP; st <= JOY_DEEP; st++) {
+            reset(); M.joy_style = (uint8_t)st; M.offset_seed = 86420u + (uint32_t)st * 977u;
+            S.keys[0] = 0x1A;
+            float peak_push_v = 0.f;
+            touch_t prev = M.touch[0];
+            for (int i = 0; i < 260; i++) {
+                step(1);
+                if (prev.down && M.touch[0].down) {
+                    float v = hypotf((M.touch[0].x - prev.x) * P.screen_w, (M.touch[0].y - prev.y) * P.screen_h);
+                    peak_push_v = fmaxf(peak_push_v, v);
+                }
+                prev = M.touch[0];
+            }
+            assert(peak_push_v < 3.2f);   // < 3200 px/s，杜絕 6600 px/s 超音速快甩誤觸系統手勢
+            float ax0 = M.touch[0].x * P.screen_w, ay0 = M.touch[0].y * P.screen_h;
+            float xmin_px = ax0, xmax_px = ax0, ymin_px = ay0, ymax_px = ay0, max_disp = 0.f;
+            for (int i = 0; i < 2400; i++) {
+                step(1);
+                float cx = M.touch[0].x * P.screen_w, cy = M.touch[0].y * P.screen_h;
+                xmin_px = fminf(xmin_px, cx); xmax_px = fmaxf(xmax_px, cx);
+                ymin_px = fminf(ymin_px, cy); ymax_px = fmaxf(ymax_px, cy);
+                max_disp = fmaxf(max_disp, hypotf(cx - ax0, cy - ay0));
+            }
+            float span_px = hypotf(xmax_px - xmin_px, ymax_px - ymin_px);
+            assert(span_px > 2.5f && max_disp < 10.5f);
+            S.keys[0] = 0; step(30);
+        }
+
+        // 3. 點按微偏（按住 W 時短點 D 22ms）：走出中間角度並平順回正，全程不斷觸
+        reset(); M.joy_style = JOY_NATURAL; M.offset_seed = 98765u;
+        S.keys[0] = 0x1A; step(220);
+        float base_a = atan2f(M.joy_px, -M.joy_py), peak_a = base_a;
+        S.keys[1] = 0x07;
+        for (int i = 0; i < 22; i++) { step(1); assert(M.touch[0].down); peak_a = fmaxf(peak_a, atan2f(M.joy_px, -M.joy_py)); }
+        S.keys[1] = 0;
+        for (int i = 0; i < 180; i++) { step(1); assert(M.touch[0].down); peak_a = fmaxf(peak_a, atan2f(M.joy_px, -M.joy_py)); }
+        float infl = peak_a - base_a, end_a = atan2f(M.joy_px, -M.joy_py);
+        assert(infl > 0.12f && infl < 0.85f && fabsf(end_a - base_a) < 0.35f);
+        S.keys[0] = 0; step(30);
+
+        // 4. 反向急停（A -> D）：走出圓潤 U 型髮夾彎與大弧線（|py| > 0.12 R，絕不走死板直線或尖角折返），且快速跨過中心反轉
+        reset(); M.joy_style = JOY_NATURAL; M.offset_seed = 13579u;
+        S.keys[0] = 0x04; step(220); assert(M.joy_px < -0.50f);
+        S.keys[0] = 0x07;
+        float cross_max_y = 0; int cross0_ms = -1, reach_ms = -1;
+        for (int i = 1; i <= 95; i++) {
+            step(1);
+            cross_max_y = fmaxf(cross_max_y, fabsf(M.joy_py));
+            if (cross0_ms < 0 && M.joy_px >= 0.f) cross0_ms = i;
+            if (reach_ms < 0 && M.joy_px > 0.55f) reach_ms = i;
+        }
+        assert(cross_max_y > 0.12f && cross0_ms > 0 && cross0_ms <= 45 && reach_ms > 0 && reach_ms <= 75);
+        S.keys[0] = 0; step(30);
+
+        // 5. 起步雙鍵先後按下（W 後 5ms 緊接 D）：無位置跳變且快速跨過死區
+        reset(); M.joy_style = JOY_NATURAL; M.offset_seed = 24680u;
+        S.keys[0] = 0x1A; step(5);
+        float px0 = M.joy_px, py0 = M.joy_py;
+        S.keys[1] = 0x07;
+        int chord_ms = 5; float max_hop = 0;
+        while (chord_ms < 160 && hypotf(M.joy_px, M.joy_py) < 0.60f) {
+            step(1); chord_ms++;
+            max_hop = fmaxf(max_hop, hypotf(M.joy_px - px0, M.joy_py - py0));
+            px0 = M.joy_px; py0 = M.joy_py;
+        }
+        assert(max_hop < 0.08f && chord_ms >= 14 && chord_ms <= 75);
+        S.keys[0] = S.keys[1] = 0; step(30);
+
+        // 6. 左下拇指支點生理解剖傾向：右上伸展（W+D）平均半徑 > 左下屈曲（S+A）平均半徑
+        float r_ext = 0, r_flex = 0;
+        for (int n = 0; n < 240; n++) {
+            reset(); M.joy_style = JOY_NATURAL; M.offset_seed = (uint32_t)(n * 65537u + 11u);
+            S.keys[0] = 0x1A; S.keys[1] = 0x07; step(240); r_ext += hypotf(M.joy_px, M.joy_py);
+            S.keys[0] = S.keys[1] = 0; step(30);
+            reset(); M.joy_style = JOY_NATURAL; M.offset_seed = (uint32_t)(n * 65537u + 11u);
+            S.keys[0] = 0x16; S.keys[1] = 0x04; step(240); r_flex += hypotf(M.joy_px, M.joy_py);
+            S.keys[0] = S.keys[1] = 0; step(30);
+        }
+        assert(r_ext / 240.f > r_flex / 240.f + 0.03f);
+
+        // 7. 右手滑鼠水平轉視角微耦合（游標模式下自動關閉）
+        reset(); M.joy_style = JOY_NATURAL; M.offset_seed = 7777u;
+        S.keys[0] = 0x1A; step(220);
+        for (int i = 0; i < 120; i++) { S.x += 12; step(1); }
+        float ang_right = atan2f(M.joy_px, -M.joy_py);
+        reset(); M.joy_style = JOY_NATURAL; M.offset_seed = 7777u;
+        S.keys[0] = 0x1A; step(220);
+        for (int i = 0; i < 120; i++) { S.x -= 12; step(1); }
+        float ang_left = atan2f(M.joy_px, -M.joy_py);
+        assert(ang_right - ang_left > 0.10f);
+        reset(); M.joy_style = JOY_NATURAL; M.cursor_enabled = true; M.offset_seed = 7777u;
+        S.keys[1] = P.toggle_code; step(2); S.keys[1] = 0; step(2); assert(M.cursor_active);
+        S.keys[0] = 0x1A; step(220);
+        for (int i = 0; i < 120; i++) { S.x += 12; step(1); }
+        float ang_cur = atan2f(M.joy_px, -M.joy_py);
+        assert(ang_right - ang_cur > 0.04f);
+
+        // 8. 鬆手內收拖尾（14ms）、拖尾中途換鍵不斷觸，以及奔跑回中心停頓保護
+        reset(); M.joy_style = JOY_NATURAL; M.offset_seed = 31415u;
+        S.keys[0] = 0x1A; step(220);
+        float r_hold = hypotf(M.joy_px, M.joy_py);
+        S.keys[0] = 0;
+        for (int i = 1; i < 14; i++) { step(1); assert(M.touch[0].down); }
+        float r_tail = hypotf(M.joy_px, M.joy_py);
+        step(1); assert(!M.touch[0].down && r_tail < r_hold * 0.72f);
+
+        S.keys[0] = 0x1A; step(220);
+        S.keys[0] = 0; step(5); assert(M.touch[0].down);
+        S.keys[0] = 0x07;
+        for (int i = 0; i < 120; i++) { step(1); assert(M.touch[0].down); }
+        assert(M.joy_px > 0.52f);
+        S.keys[0] = 0; step(30); assert(!M.touch[0].down);
+
+        P.sprint_percent = 240;
+        reset(); M.joy_style = JOY_NATURAL; S.mods = 2; S.keys[0] = 0x1A; step(240);
+        assert(M.joy_py < -2.2f);
+        S.keys[0] = 0; S.mods = 0;
+        int sp_ms = 0, sp_settled = 0;
+        while (step(1), M.touch[0].down) {
+            sp_settled = (M.joy_px == 0 && M.joy_py == 0) ? sp_settled + 1 : 0;
+            assert(++sp_ms < 100);
+        }
+        assert(sp_settled >= 18);
+        P.sprint_percent = 0;
+
+        // 9. 路徑 2：融合真人手勢模型（1.28 R 圈外行程 + 轉向保持圈外 + drift_r=0 零抖動 + 隨機壓力測試）
+        hand_t hm = {.n = 2, .n_push = 1, .n_turn = 1, .drift_r = 0.02f, .drift_ms = 220, .push_scale = 1.f, .turn_scale = 1.f};
+        for (int i = 0; i < 2; i++) {
+            hm.s[i].type = i; hm.s[i].ms = 110; hm.s[i].dist = 1.28f;
+            for (int k = 0; k < HAND_POINTS; k++) {
+                float u = (k + 1) / (float)HAND_POINTS;
+                hm.s[i].along[k] = u * u * (3.f - 2.f * u);
+                hm.s[i].side[k] = 0.08f * sinf(3.14159f * u);
+            }
+        }
+        reset(); M.joy_style = JOY_NATURAL; M.hand = &hm; M.offset_seed = 55555u;
+        S.keys[0] = 0x1A; step(260);
+        assert(hypotf(M.joy_px, M.joy_py) > 1.18f && hypotf(M.joy_px, M.joy_py) < 1.42f);
+        S.keys[0] = 0x07; step(160);
+        assert(M.joy_px > 1.15f && hypotf(M.joy_px, M.joy_py) > 1.18f);
+        hm.drift_r = 0.f;
+        reset(); M.joy_style = JOY_NATURAL; M.hand = &hm; M.offset_seed = 55555u;
+        S.keys[0] = 0x1A; step(320);
+        float fx = M.joy_px, fy = M.joy_py;
+        step(400); assert(hypotf(M.joy_px - fx, M.joy_py - fy) < 1e-3f);
+
+        // 10. 開放自訂擬真參數（joy_tune_custom）：低游走／低偏角顯著收斂，高游走／高偏角跨度顯著放大，且 mapper_release 保留自訂值
+        {
+            float span_lo = 0, span_hi = 0;
+            for (int mode = 0; mode < 2; mode++) {
+                float rmin = 9, rmax = 0, amin = 9, amax = -9;
+                for (int n = 0; n < 80; n++) {
+                    reset(); M.joy_style = JOY_NATURAL; M.joy_tune_custom = true;
+                    M.joy_tune = mode ? (joy_tune_t){.roam_pct = 96, .angle_deg = 22, .arc_pct = 88, .speed_pct = 48, .sprint_jitter = 0, .hold_ms = 0}
+                                      : (joy_tune_t){.roam_pct = 5,  .angle_deg = 2,  .arc_pct = 15, .speed_pct = 90, .sprint_jitter = 0, .hold_ms = 0};
+                    M.offset_seed = (uint32_t)(n * 7919u + 19u);
+                    mapper_release(&M); assert(M.joy_tune_custom && M.joy_tune.roam_pct == (mode ? 96 : 5));
+                    S.keys[0] = 0x1A; step(200);
+                    float rr = hypotf(M.joy_px, M.joy_py), aa = atan2f(M.joy_px, -M.joy_py);
+                    rmin = fminf(rmin, rr); rmax = fmaxf(rmax, rr);
+                    amin = fminf(amin, aa); amax = fmaxf(amax, aa);
+                }
+                if (!mode) { span_lo = rmax - rmin; assert(span_lo < 0.14f && (amax - amin) * 57.2958f < 7.5f); }
+                else { span_hi = rmax - rmin; assert(span_hi > 0.60f && (amax - amin) * 57.2958f > 22.f); }
+            }
+            assert(span_hi > span_lo * 5.f);
+        }
+
+        // 11. 斜向奔跑角度「單次持續變化」（按住 Shift+W+D 不放連續 2600ms：角度在 ±sprint_jitter 內持續平滑往復，絕非定死單一角度）
+        {
+            P.sprint_percent = 200; P.sprint_angle = 45;
+            // a) 自然模式 sprint_jitter = 15°：單次長按內跨度 >16°、多次平滑折返、無單步跳變且不超出安全扇區
+            reset(); M.joy_style = JOY_NATURAL; M.joy_tune_custom = true;
+            M.joy_tune = joy_preset_tune(JOY_NATURAL); M.joy_tune.sprint_jitter = 15;
+            M.offset_seed = 20261219u;
+            S.mods = 2; S.keys[0] = 0x1A; S.keys[1] = 0x07;
+            step(160);
+            float amin = 999, amax = -999, prev_a = atan2f(M.joy_px, -M.joy_py) * 57.2958f, anchor_a = prev_a;
+            int dir_flips = 0, cur_dir = 0;
+            for (int i = 0; i < 2600; i++) {
+                step(1);
+                assert(M.touch[0].down && hypotf(M.joy_px, M.joy_py) > 1.75f);
+                float deg = atan2f(M.joy_px, -M.joy_py) * 57.2958f;
+                assert(fabsf(deg - prev_a) < 0.75f && deg >= 25.f && deg <= 65.f);
+                amin = fminf(amin, deg); amax = fmaxf(amax, deg);
+                if (deg - anchor_a > 3.5f) { if (cur_dir < 0) dir_flips++; cur_dir = 1; anchor_a = deg; }
+                else if (anchor_a - deg > 3.5f) { if (cur_dir > 0) dir_flips++; cur_dir = -1; anchor_a = deg; }
+                prev_a = deg;
+            }
+            printf("斜向奔跑單次持續游走（45°±15°）：實測範圍 %.1f°..%.1f°（跨度 %.1f°，平滑往復折返 %d 次）\n",
+                   amin, amax, amax - amin, dir_flips);
+            assert((amax - amin) > 16.f && dir_flips >= 2);
+
+            // b) 自然模式 sprint_jitter = 0°：關閉斜向游走時穩守 45° 附近
+            reset(); M.joy_style = JOY_NATURAL; M.joy_tune_custom = true;
+            M.joy_tune = joy_preset_tune(JOY_NATURAL); M.joy_tune.sprint_jitter = 0;
+            M.offset_seed = 20261219u;
+            S.mods = 2; S.keys[0] = 0x1A; S.keys[1] = 0x07;
+            step(180);
+            float zmin = 999, zmax = -999;
+            for (int i = 0; i < 1600; i++) {
+                step(1);
+                float deg = atan2f(M.joy_px, -M.joy_py) * 57.2958f;
+                zmin = fminf(zmin, deg); zmax = fmaxf(zmax, deg);
+            }
+            assert(zmin > 41.5f && zmax < 48.5f && (zmax - zmin) < 5.5f);
+
+            // c) 經典模式同樣支援斜向奔跑單次持續游走
+            reset(); M.joy_style = JOY_CLASSIC; M.joy_tune_custom = true;
+            M.joy_tune = joy_preset_tune(JOY_CLASSIC); M.joy_tune.sprint_jitter = 14;
+            M.offset_seed = 1234567u;
+            S.mods = 2; S.keys[0] = 0x1A; S.keys[1] = 0x07;
+            step(180);
+            float cmin = 999, cmax = -999;
+            for (int i = 0; i < 2400; i++) {
+                step(1);
+                float dx = (M.touch[0].x - M.joy_cx - M.joy_dx) * P.screen_w;
+                float dy = (M.touch[0].y - M.joy_cy - M.joy_dy) * P.screen_h;
+                float deg = atan2f(dx, -dy) * 57.2958f;
+                assert(deg >= 28.f && deg <= 62.f);
+                cmin = fminf(cmin, deg); cmax = fmaxf(cmax, deg);
+            }
+            assert((cmax - cmin) > 15.f);
+            S.keys[0] = S.keys[1] = 0; S.mods = 0; step(120);
+            P.sprint_percent = 0;
+        }
+
+        // 12. 輪盤延遲抬手開關（hold_ms）：放開按鍵立即滑回中心死區停步但維持按住，延遲期內再按鍵直接滑過去不抬手，逾時才抬手
+        for (int classic = 0; classic < 2; classic++) {
+            reset();
+            M.joy_style = classic ? JOY_CLASSIC : JOY_NATURAL;
+            M.joy_tune_custom = true;
+            M.joy_tune = joy_preset_tune(M.joy_style);
+            M.joy_tune.hold_ms = 320;
+            M.offset_seed = 97531u;
+
+            // 按 W 推出 -> 放開 W：45ms 內必須回到死區 (<0.12 R) 讓角色立即停步且不反方向過衝，300ms 內全程不抬手
+            S.keys[0] = 0x1A; step(200);
+            assert(M.touch[0].down && M.joy_py < -0.50f);
+            S.keys[0] = 0;
+            for (int i = 1; i <= 180; i++) {
+                step(1);
+                assert(M.touch[0].down);
+                assert(M.joy_py <= 0.05f);   // 絕不反向過衝走出後退步
+                if (i >= 48) assert(hypotf(M.joy_px, M.joy_py) < 0.10f);
+            }
+            // 在延遲期 180ms 時按下 D：全程 touch[0].down 維持 true 直接滑過去，無任何抬起再按下
+            S.keys[0] = 0x07;
+            for (int i = 0; i < 140; i++) { step(1); assert(M.touch[0].down); }
+            assert(M.joy_px > 0.55f);
+
+            // 極短換鍵空檔（D 放開 12ms 立刻按 W）：全程不抬手且直接圓弧滑向 W
+            S.keys[0] = 0;
+            float quick_min_r = 9;
+            for (int i = 0; i < 12; i++) { step(1); assert(M.touch[0].down); quick_min_r = fminf(quick_min_r, hypotf(M.joy_px, M.joy_py)); }
+            if (!classic) assert(quick_min_r > 0.35f);
+            S.keys[0] = 0x1A;
+            for (int i = 0; i < 140; i++) { step(1); assert(M.touch[0].down); }
+            assert(M.joy_py < -0.50f);
+
+            // 完全放開超過 320ms：準時抬起手指
+            S.keys[0] = 0;
+            for (int i = 1; i < 318; i++) { step(1); assert(M.touch[0].down); }
+            step(10);
+            assert(!M.touch[0].down);
+        }
+
+        // 13. 多種不規則滑動曲線算法（生理弧／雙控點貝塞爾／S 擺線／渦旋弧／混合）與不規則度可調
+        {
+            // a) 雙控點貝塞爾：非對稱弧頂（既有前段拱起 <0.45，也有後段收鉤 >0.55）且偏離直線
+            bool has_front = false, has_back = false;
+            float side_low_arc = 0, side_high_arc = 0;
+            for (int mode = 0; mode < 2; mode++) {
+                for (int n = 0; n < 40; n++) {
+                    reset(); M.joy_style = JOY_NATURAL; M.joy_tune_custom = true;
+                    M.joy_tune = (joy_tune_t){.roam_pct = 20, .angle_deg = 0, .arc_pct = mode ? 92 : 12,
+                                              .speed_pct = 60, .curve_algo = CURVE_BEZIER, .speed_var = 0};
+                    M.offset_seed = (uint32_t)(n * 12289u + 31u);
+                    S.keys[0] = 0x1A; step(1);
+                    float peak_s = 0, peak_along = 0.5f;
+                    for (int t = 0; t < 110; t++) {
+                        step(1);
+                        float along = -M.joy_py, side = fabsf(M.joy_px);
+                        if (along > 0.10f && along < 0.90f && side > peak_s) { peak_s = side; peak_along = along; }
+                    }
+                    if (mode) {
+                        side_high_arc += peak_s;
+                        if (peak_along < 0.46f) has_front = true;
+                        if (peak_along > 0.56f) has_back = true;
+                    } else {
+                        side_low_arc += peak_s;
+                    }
+                }
+            }
+            assert(has_front && has_back && side_high_arc > side_low_arc * 2.8f);
+
+            // b) 不規則 S 擺線（CURVE_SWAVE）：單次滑動途中橫跨弦線兩側走出真實 S 型雙向反曲（正負側偏均顯著）
+            int swave_inflects = 0;
+            for (int n = 0; n < 30; n++) {
+                reset(); M.joy_style = JOY_NATURAL; M.joy_tune_custom = true;
+                M.joy_tune = (joy_tune_t){.roam_pct = 0, .angle_deg = 0, .arc_pct = 90,
+                                          .speed_pct = 50, .curve_algo = CURVE_SWAVE, .speed_var = 0};
+                M.offset_seed = (uint32_t)(n * 15485863u + 7u);
+                S.keys[0] = 0x04; step(180);   // 先推到左邊 A (-1, 0)
+                float y0 = M.joy_py;
+                S.keys[0] = 0x07;               // 滑到右邊 D (+1, 0)
+                float smin = 9, smax = -9;
+                for (int t = 0; t < 120; t++) {
+                    step(1);
+                    float u_lin = fminf(1.f, fmaxf(0.f, (M.joy_px + 1.f) * 0.5f));
+                    float dy = M.joy_py - y0 * (1.f - u_lin);
+                    smin = fminf(smin, dy); smax = fmaxf(smax, dy);
+                }
+                if (smax > 0.035f && smin < -0.035f) swave_inflects++;
+            }
+            assert(swave_inflects >= 12);
+
+            // c) 渦旋迴旋弧（CURVE_SPIRAL）與混合隨機（CURVE_MIX）及滑動按鍵（NODE_SWIPE）曲線化
+            reset(); M.joy_style = JOY_NATURAL; M.joy_tune_custom = true;
+            M.joy_tune = (joy_tune_t){.roam_pct = 40, .angle_deg = 5, .arc_pct = 85,
+                                      .speed_pct = 58, .curve_algo = CURVE_SPIRAL, .speed_var = 75};
+            M.offset_seed = 654321u;
+            S.keys[0] = 0x14; step(1);          // NODE_SWIPE: (0.5, 0.5) -> (0.6, 0.7)
+            int sw_slot = M.node[3].slot; assert(sw_slot >= 2);
+            float sx0 = M.touch[sw_slot].x, sy0 = M.touch[sw_slot].y, sw_dev = 0;
+            for (int t = 1; t < 118; t++) {
+                step(1);
+                // 偏離 (0.5,0.5)->(0.6,0.7) 直線的法向距離
+                float dx = M.touch[sw_slot].x - sx0, dy = M.touch[sw_slot].y - sy0;
+                float cross = fabsf(dx * 0.2f - dy * 0.1f) / hypotf(0.1f, 0.2f);
+                sw_dev = fmaxf(sw_dev, cross);
+            }
+            step(10);
+            assert(sw_dev > 0.006f && near(M.touch[sw_slot].x, 0.6f + M.node[3].dx));
+            step(20); S.keys[0] = 0; step(5);
+        }
+
+        // 14. 滑動過程中的速度隨機變化（speed_var）：拒絕固定等速滑動，單次滑動中途具忽快忽慢波動且不同次滑動耗時隨機分散
+        {
+            int t_min = 999, t_max = 0, variable_strokes = 0;
+            for (int n = 0; n < 45; n++) {
+                reset(); M.joy_style = JOY_NATURAL; M.joy_tune_custom = true;
+                M.joy_tune = (joy_tune_t){.roam_pct = 30, .angle_deg = 5, .arc_pct = 70,
+                                          .speed_pct = 55, .curve_algo = CURVE_BEZIER, .speed_var = 90};
+                M.offset_seed = (uint32_t)(n * 99991u + 13u);
+                S.keys[0] = 0x04; step(180);    // 從左 (-1, 0) 滑向右 (+1, 0)，行程約 2R
+                S.keys[0] = 0x07;
+                float px_prev = M.joy_px, py_prev = M.joy_py;
+                float mid_vmin = 9, mid_vmax = 0;
+                int reach_t = -1;
+                for (int t = 1; t <= 130; t++) {
+                    step(1);
+                    float v = hypotf(M.joy_px - px_prev, M.joy_py - py_prev);
+                    px_prev = M.joy_px; py_prev = M.joy_py;
+                    if (M.joy_px > -0.65f && M.joy_px < 0.65f) {
+                        mid_vmin = fminf(mid_vmin, v);
+                        mid_vmax = fmaxf(mid_vmax, v);
+                    }
+                    if (reach_t < 0 && M.joy_px > 0.65f) reach_t = t;
+                }
+                assert(reach_t > 0);
+                if (reach_t < t_min) t_min = reach_t;
+                if (reach_t > t_max) t_max = reach_t;
+                if (mid_vmin > 0.f && mid_vmax / mid_vmin > 1.55f) variable_strokes++;
+            }
+            printf("動態變速滑動：A->D 抵達耗時分散 %d..%d ms，中段顯著忽快忽慢筆數 %d/45\n", t_min, t_max, variable_strokes);
+            assert((t_max - t_min) >= 12 && variable_strokes >= 28);
+        }
+
+        // 15. 回歸測試：極端 iPad 4:3／16:9 大輪盤＋開啟切換奔跑＋深度隨機下，絕不貼死螢幕邊緣手勢區、絕不越界衝入右半屏視角框
+        {
+            profile_t ipad = P;
+            ipad.screen_w = 2388; ipad.screen_h = 1668;
+            ipad.joy_x = F(.19); ipad.joy_y = F(.78); ipad.joy_r = F(.20);
+            ipad.look_x = F(.48); ipad.look_w = F(.34);
+            ipad.sprint_percent = 280; ipad.sprint_toggle = true;
+            mapper_init(&M);
+            M.joy_style = JOY_DEEP;
+            M.sprint_latched = true;
+            M.offset_seed = 0x20261219u;
+            memset(&S, 0, sizeof S);
+            static const uint8_t dirs8[][2] = {
+                {0x1A, 0}, {0x1A, 0x07}, {0x07, 0}, {0x16, 0x07},
+                {0x16, 0}, {0x16, 0x04}, {0x04, 0}, {0x1A, 0x04},
+                {0x1A, 0}, {0x16, 0}, {0x04, 0}, {0x07, 0},
+            };
+            for (int t = 0; t < 8000; t++) {
+                int idx = (t / 110) % 12;
+                S.keys[0] = dirs8[idx][0];
+                S.keys[1] = dirs8[idx][1];
+                if (t % 4 == 0) S.x += 10;
+                mapper_step(&M, &ipad, &S, ++now);
+                if (M.touch[0].down) {
+                    assert(M.touch[0].x >= 0.025f && M.touch[0].x <= 0.450f);
+                    assert(M.touch[0].y >= 0.025f && M.touch[0].y <= 0.966f);
+                }
+            }
+        }
+
+        // 16. 群友實戰回歸：三鍵齊按（W + 左鍵 + 空白鍵）與兩鍵加移動滑鼠（W + 空白鍵 + 滑鼠視角）在競技／自然／深度三檔下
+        //     均進入與經典模式同級的三指防手勢護欄（穩態位移 <7px、滑鼠不連動拉扯輪盤指、放開方向鍵 0ms 立即抬起、斜跑游走自動凍結無跳變）
+        for (int st = JOY_CRISP; st <= JOY_DEEP; st++) {
+            // a) 三鍵同時拍下：全程 3 指在場，推出速度溫和、穩態偏移 <7px，放開 W 當拍 0ms 立即抬指
+            reset(); M.joy_style = (uint8_t)st; M.offset_seed = 202612190u + (uint32_t)st;
+            S.keys[0] = 0x1A; S.keys[1] = 0x2C; S.buttons = 1;
+            float peak_v = 0.f;
+            touch_t prev = M.touch[0];
+            for (int t = 0; t < 240; t++) {
+                step(1);
+                assert(downs() == 3 && M.touch[0].down);
+                if (prev.down) {
+                    float v = hypotf((M.touch[0].x - prev.x) * P.screen_w, (M.touch[0].y - prev.y) * P.screen_h);
+                    peak_v = fmaxf(peak_v, v);
+                }
+                prev = M.touch[0];
+            }
+            assert(peak_v < 2.8f);
+            float x0 = M.touch[0].x * P.screen_w, y0 = M.touch[0].y * P.screen_h, disp3 = 0.f;
+            for (int t = 0; t < 1500; t++) {
+                step(1);
+                assert(downs() == 3);
+                disp3 = fmaxf(disp3, hypotf(M.touch[0].x * P.screen_w - x0, M.touch[0].y * P.screen_h - y0));
+            }
+            assert(disp3 < 7.0f);
+            S.keys[0] = 0; step(1);
+            assert(!M.touch[0].down && downs() == 2);
+            S.keys[1] = 0; S.buttons = 0; step(30);
+
+            // b) 兩鍵按住（W + 空白鍵）再移動滑鼠湊成 3 指（覆蓋單指換手與雙指接力）：滑鼠大幅甩動絕不拉扯 touch[0]，且不產生瞬間跳變
+            for (int lm = 0; lm < 2; lm++) {
+                uint8_t old_lm = P.look_mode;
+                P.look_mode = lm ? LOOK_RELAY : 0;
+                reset(); M.joy_style = (uint8_t)st; M.offset_seed = 909090u + (uint32_t)st;
+                S.keys[0] = 0x1A; S.keys[1] = 0x2C; step(260);
+                assert(downs() == 2);
+                float mx0 = M.touch[0].x * P.screen_w, my0 = M.touch[0].y * P.screen_h, mdisp = 0.f;
+                for (int t = 0; t < 600; t++) {
+                    S.x += (t < 300) ? 16 : -16;
+                    step(1);
+                    assert(M.touch[0].down && (!lm || downs() >= 3));
+                    mdisp = fmaxf(mdisp, hypotf(M.touch[0].x * P.screen_w - mx0, M.touch[0].y * P.screen_h - my0));
+                }
+                assert(mdisp < 7.0f);
+                S.keys[0] = S.keys[1] = 0; step(350);
+                P.look_mode = old_lm;
+            }
+
+            // c) 斜向奔跑游走中（Shift+W+D）新按第 2、3 指（空白鍵＋滑鼠）：不跳變且立即凍結斜跑大擺幅
+            P.sprint_percent = 200; P.sprint_angle = 45;
+            reset(); M.joy_style = (uint8_t)st; M.joy_tune_custom = true;
+            M.joy_tune = joy_preset_tune((uint8_t)st); M.joy_tune.sprint_jitter = 15;
+            M.offset_seed = 717171u + (uint32_t)st;
+            S.mods = 2; S.keys[0] = 0x1A; S.keys[1] = 0x07; step(320);
+            float sx0 = M.touch[0].x * P.screen_w, sy0 = M.touch[0].y * P.screen_h;
+            S.keys[2] = 0x2C; S.buttons = 1;
+            float sdisp = 0.f, px = sx0, py = sy0;
+            for (int t = 0; t < 900; t++) {
+                S.x += (t & 1) ? 8 : -8;
+                step(1);
+                float cx = M.touch[0].x * P.screen_w, cy = M.touch[0].y * P.screen_h;
+                assert(hypotf(cx - px, cy - py) < 2.2f);
+                if (t == 80) { sx0 = cx; sy0 = cy; }
+                if (t > 80) sdisp = fmaxf(sdisp, hypotf(cx - sx0, cy - sy0));
+                px = cx; py = cy;
+            }
+            assert(sdisp < 7.0f);
+            S.keys[0] = S.keys[1] = S.keys[2] = 0; S.mods = 0; S.buttons = 0; step(350);
+            P.sprint_percent = 0;
+        }
+
+        // 隨機切換四檔、自訂參數、五種曲線、動態變速、延遲抬手、方向、奔跑與滑鼠位移 40000 步：座標永遠合法無 NaN
+        P.sprint_percent = 220;
+        for (int i = 0; i < 40000; i++) {
+            if (i % 80 == 0) {
+                M.joy_style = (uint8_t)(rand() % 4);
+                M.joy_tune_custom = (rand() & 1) != 0;
+                M.joy_tune = (joy_tune_t){
+                    .roam_pct = (uint8_t)(rand() % 101),
+                    .angle_deg = (uint8_t)(rand() % 26),
+                    .arc_pct = (uint8_t)(rand() % 101),
+                    .speed_pct = (uint8_t)(10 + rand() % 91),
+                    .sprint_jitter = (uint8_t)(rand() % 31),
+                    .hold_ms = (rand() & 1) ? (uint16_t)(40 + rand() % 600) : 0,
+                    .curve_algo = (uint8_t)(rand() % 5),
+                    .speed_var = (uint8_t)(rand() % 101),
+                };
+            }
+            if (i % 25 == 0) {
+                static const uint8_t ks[5] = {0, 0x1A, 0x04, 0x16, 0x07};
+                S.keys[0] = ks[rand() % 5];
+                S.keys[1] = ks[rand() % 5];
+                S.mods = (rand() & 3) == 0 ? 2 : 0;
+            }
+            S.x += (int16_t)(rand() % 21 - 10);
+            step(1);
+            assert(isfinite(M.touch[0].x) && isfinite(M.touch[0].y));
+            if (M.touch[0].down) assert(M.touch[0].x >= 0.f && M.touch[0].x <= 1.f && M.touch[0].y >= 0.f && M.touch[0].y <= 1.f);
+        }
+        P = keep; reset();
+    }
 
     // profile 解析：隨機資料不越界、錯誤長度被拒
     static uint8_t b[PROFILE_MAX_LEN]; profile_t q;

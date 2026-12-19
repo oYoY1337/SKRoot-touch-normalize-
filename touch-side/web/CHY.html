@@ -9,6 +9,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="键鼠映射">
+<link rel="icon" href="data:,">
 <title>键鼠映射</title>
 <style>
 /* 和 APP 2.5 一样：素色背景、分组清单、主色 #3291FF；控件（分段选择、开关、滑杆）是清玻璃，只有对话框和面板用雾白。颜色见 Ui.java */
@@ -275,6 +276,12 @@ button.row:active, label.row:active { background: var(--press); transition: none
   <p class="foot" id="curNote"></p>
 
   <div class="hdr">轮盘轨迹</div>
+  <section class="group" style="margin-bottom:10px">
+    <div class="row col"><div class="top"><span class="tile" style="background:#3291FF"><svg class="i" data-i="joy"></svg></span><span class="t">轮盘拟真风格<small>不规则贝塞尔／摆线、动态变速、斜跑游走与延迟擡手</small></span></div>
+      <div id="joyStyle"></div>
+      <p class="note" id="joyNote"></p>
+      <div id="joyTune"></div></div>
+  </section>
   <section class="card pv">
     <div id="hp"><canvas id="hpc"></canvas></div>
     <div id="handSt"></div>
@@ -292,6 +299,9 @@ button.row:active, label.row:active { background: var(--press); transition: none
     <section class="group">
       <div class="row col"><div class="top"><span class="tile" style="background:#30D158"><svg class="i" data-i="phone"></svg></span><span class="t">S3-B 接的是</span></div>
         <div id="os"></div></div>
+      <div class="row col" id="retapRow" hidden><div class="top"><span class="tile" style="background:#3291FF"><svg class="i" data-i="eye"></svg></span><span class="t">三指防卡视角<small>开缩放同时按两键以上转视角时的擡手重落档位</small></span></div>
+        <div id="retap"></div>
+        <p class="note" id="retapNote"></p></div>
     </section>
     <p class="foot" id="osNote"></p>
   </section>
@@ -315,7 +325,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
       <button class="btn" id="passBtn">更改密码</button></div>
     <button class="row danger" id="offBtn"><span class="tile" style="background:#FF453A"><svg class="i" data-i="power"></svg></span><span class="t">关闭 Wi-Fi</span></button>
   </section>
-  <p class="foot">网址 http://192.168.4.1/CHY.html。S3-B 开机时热点是关的：按一下板上的 BOOT 键打开，灯会亮蓝色；再按一次、按「关闭 Wi-Fi」，或 5 分钟没人用这个网页就会关闭。打游戏时热点关着，不影响延迟。</p>
+  <p class="foot">网址 http://192.168.4.1/CHY.html。S3-B 开机时热点是关的：按一下板上的 BOOT 键打开，灯会亮蓝色；再按一次、按「关闭 Wi-Fi」，或 5 分钟没人用这个网页就会关闭。打游戏时热点关着，不影响延迟。苹果设备若连上却打不开网页：网址请加 http://，跳出无网络提示选「继续使用 Wi-Fi」，并暂时关闭 VPN／加速器或行动数据。</p>
   <p class="foot" id="diag" hidden></p>
 
   <div class="hdr">备份</div>
@@ -466,8 +476,9 @@ function commit() {                                   // 每次改动后记一�
   dirty();
   draw();
 }
+const unsaved = () => hex(P.toBytes(p)) !== board;
 function dirty() {
-  $('#sync').classList.toggle('show', (appChanged || hex(P.toBytes(p)) !== board) && flags >= 0 && !(edOpen && sel));
+  $('#sync').classList.toggle('show', (appChanged || unsaved()) && flags >= 0 && !(edOpen && sel));
   $('#syncText').textContent = appChanged ? 'APP 改过 S3-B 的键位' : '键位还没写入 S3-B';
   $('#readBtn').hidden = !appChanged;
   cursorUI();
@@ -960,7 +971,7 @@ function cursorUI() {
   box.dataset.s = s;
   box.replaceChildren();
   cursorFields(box);
-  $('#curNote').textContent = iosMode ? 'iPhone 要先打开「设置 → 辅助使用 → 触摸 → AssistiveTouch」，不然按了也看不到光标。光标出现后，移动鼠标、按左键点击。'
+  $('#curNote').textContent = iosMode ? 'iPhone 要先打开「设置 → 辅助使用 → 触摸 → AssistiveTouch」（iPad 接上即有圆点）。光标每次从画面上的十字位置出现，移动鼠标、按左键点击。'
     : 'Android 要装 APP，并打开悬浮球，光标才会出现。有装 APP 时，APP「设置」里的按键和呼出方式会盖过这里。';
 }
 
@@ -994,7 +1005,12 @@ function panel() {
       note(box, '轮盘和奔跑钮分开调大小，也可以拖两个圆右边的蓝点。只用来对准游戏图标，奔跑时手指一样推到奔跑钮中心。');
       slider(box, '奔跑时斜向角度', v => Math.round(v) + '°', p.sprintAngle, 0, 80, false, v => p.sprintAngle = Math.round(v));
       note(box, '奔跑中按左或右键，手指绕轮盘中心往侧边转这个角度。斜跑时停下来，就调小一点。');
+      renderSprintJitter(box);
     }
+    segments(box, '轮盘拟真风格', JOY_LABELS, joyStyle, k => applyJoyPreset(k));
+    note(box, JOY_NOTES[joyStyle]);
+    renderJoySliders(box);
+    renderJoyHold(box);
     toggle(box, '轮盘位置随机', p.joyRangeOn, v => { p.joyRangeOn = v; if (v) P.fitRange(p); commit(); panel(); });
     note(box, p.joyRangeOn ? '每次按下方向键，轮盘中心在虚线框内随机。拖动虚线框移动，拖右下角的点改大小。框比轮盘小时，轮盘固定在框的中心。'
       : '给浮动轮盘的游戏用：每次按下方向键，轮盘中心在框内随机。固定轮盘的游戏不要开，按到圈外会没反应。');
@@ -1004,18 +1020,24 @@ function panel() {
     slider(box, '垂直灵敏度', v => v.toFixed(2), p.sensY, .05, 10, true, v => p.sensY = v);
     note(box, '快速转向会卡时，先调高游戏内的视角灵敏度，再调低这里。手指滑的距离变短，换手就少。');
     segments(box, '手指滑到视角区边缘时', ['单指', '双指接力', '单指稳定'], p.lookMode, k => { p.lookMode = k; commit(); panel(); });
-    note(box, '单指最通用。双指接力最顺，但部分游戏不支持。视角偶尔不动时用单指稳定。');
+    note(box, '缺省「双指接力」转视角最顺滑无停顿，若部分游戏不支持可改「单指」；视角偶尔不动时用「单指稳定」。');
     const ms = [0, 2, 4, 8];
     segments(box, '触摸回报率（次／秒）', ['1000', '500', '250', '125'], Math.max(0, ms.indexOf(p.touchMs)), k => { p.touchMs = ms[k]; commit(); panel(); });
     note(box, '转视角会卡、换手方式都试过时，调低试试。按下和放开不受影响。');
+    if (iosMode) {
+      segments(box, '三指防卡视角', RETAP_LABELS, retapIdx(), k => saveRetap(RETAP_MS[k]));
+      note(box, RETAP_NOTE);
+    }
     removeButton(box, '移除视角区域', () => p.lookOn = false);
   } else if (sel === DUMMY) {
     note(box, 'iPhone 开了缩放后，画面上刚好 3 根手指会被缩放当成三指手势拦下来（卡住、之后重播）。S3-B 在刚好 3 根手指时，会在这里多按一根手指，凑成 4 根。', true);
     note(box, '拖到游戏里没有按钮、也不会转视角的地方，例如截屏上空白的边角。放在视角范围里，转视角会变黏。拖完自动存到 S3-B，不用按保存。');
-    box.append(el('button', { className: 'btn wide', textContent: '放回正上方', on: { click: () => { dummy.x = .5; dummy.y = .01; saveDummy(); draw(); } } }));
+    segments(box, '三指防卡视角', RETAP_LABELS, retapIdx(), k => saveRetap(RETAP_MS[k]));
+    note(box, RETAP_NOTE);
+    box.append(el('button', { className: 'btn wide', textContent: '放回缺省上方', on: { click: () => { dummy.x = .35; dummy.y = .01; saveDummy(); draw(); } } }));
   } else if (sel === CURSOR) {
     note(box, (p.cursorHold ? `按住「${P.keyName(p.toggleCode)}」显示游戏光标，放开就隐藏。` : `按「${P.keyName(p.toggleCode)}」显示游戏光标，再按一次隐藏。`)
-      + (iosMode ? '用的是 iPhone 系统的圆形指针，要先打开 AssistiveTouch。它从原本的位置出现，不看这个十字。'
+      + (iosMode ? '光标每次都从这个十字出现，拖动十字可以改位置（iPhone 要先打开 AssistiveTouch）。'
         : '光标每次都从这个十字出现，拖动十字可以改位置。网页版看不到箭头，要装 APP 才会显示。'), true);
     cursorFields(box);
     slider(box, '光标灵敏度', v => P.snapCursorSens(v).toFixed(2), p.cursorSens, .3, 3.5, true, v => p.cursorSens = P.snapCursorSens(v));
@@ -1091,7 +1113,16 @@ function undo() {
   $('#undoBtn').disabled = hist.length < 2;
 }
 $('#undoBtn').onclick = undo;
-$('#testBtn').onclick = () => { test = !test; $('#testBtn').classList.toggle('on', test); if (test) { toast('按键盘和鼠标，截屏上会显示手指的位置'); poll(); } draw(); };
+$('#testBtn').onclick = () => {
+  test = !test; $('#testBtn').classList.toggle('on', test);
+  if (test) {
+    toast(unsaved() ? '有修改还没点「保存」，目前预览的是上次保存的键位'
+      : phoneOk !== 1 ? '网页预览中（手机还没连上 S3-B 的 USB 口，进游戏不会有反应）'
+      : '按键盘和鼠标，截屏上会显示手指的位置');
+    poll();
+  }
+  draw();
+};
 $('#saveBtn').onclick = $('#syncBtn').onclick = save;
 
 // ------------------------------------------------------------ 全屏幕编辑器：从预览图展开
@@ -1197,7 +1228,7 @@ async function poll() {
   if (polling) { pollTimer = setTimeout(poll, 50); return; }
   polling = true;
   try {
-    const r = await (await fetch(`/api/poll?since=${since}&edit=${capture ? 1 : 0}`, { cache: 'no-store' })).json();
+    const r = await (await fetch(`/api/poll?since=${since}&edit=${capture && !document.hidden ? 1 : 0}`, { cache: 'no-store' })).json();
     if (flags < 0) dirty();
     since = r.s;
     if (r.r !== undefined && rev >= 0 && r.r !== rev && !saving) {      // 别人（APP）写入了新的键位
@@ -1207,33 +1238,57 @@ async function poll() {
     }
     for (const [code, down] of r.k) if (down && capture) { capture.done(code); break; }
     if (r.h !== undefined && r.h !== handSeen && !handBusy && !hrOn) loadHand();
-    status(r.f, r.a || 0);
+    if (r.i !== undefined && !!r.i !== iosMode) { iosMode = !!r.i; showOs(iosMode); cursorUI(); draw(true); }
+    count = r.n; cuts = r.q || 0;
+    status(r.f, r.a || 0, r.p === undefined ? 1 : r.p);
     if (test && edOpen) { live = { t: r.t, c: r.c }; paint(); }
   } catch (e) { status(-1); }
   polling = false;
-  pollTimer = setTimeout(poll, document.hidden ? 2000 : capture || test ? 100 : 400);
+  if (!document.hidden) pollTimer = setTimeout(poll, capture || test ? 100 : 400);
 }
 // 没侦测到键鼠的原因，顺序同 kmlink.h 的 KMLINK_D_*，和 APP 的 UsbLink.WHY 一起改
-const WHY = ['没侦测到键盘和鼠标。键盘灯不亮就检查供电和转接头；灯亮就先插好键鼠，再把 S3-A 断电重插。', 'S3-A 的 USB 口没有侦测到任何设备。键盘灯不亮就是没有电，检查扩展坞的充电器和 S3-A 的供电；灯亮就换一个转接头或线。',
+const WHY = ['S3-A 的固件太旧，很多键鼠认不到。用电脑打开刻录网页，更新 S3-A。', 'S3-A 的 USB 口没有侦测到任何设备。键盘灯不亮就是没有电，检查扩展坞的充电器和 S3-A 的供电；灯亮就换一个转接头或线。',
   '正在识别键鼠，请等几秒。', '插上了设备但识别失败，正在自动重试。换一个转接头或线，或先只插一个有线键盘。', '只侦测到 Hub，上面没有认到键鼠。把键鼠插紧，三模键鼠拨到有线，带供电口的扩展坞要插充电器。',
   '插上的设备不是键盘或鼠标。三模键鼠要拨到有线，或换一套键鼠试试。', '插的设备太多，S3-A 接不下。换成简单的 USB 2.0 Hub，只接键盘和鼠标。', '键鼠耗电太大，S3-A 已限流。拔掉多余的设备，或用带电源的 Hub。'];
-let why = 0;
-function status(f, d = 0) {
-  const changed = f !== flags || d !== why;
-  flags = f; why = d;
-  if (!changed && $('#chain').childElementCount) return;
-  const on = f >= 0, a = on && f & 1, kb = on && f & 2, ms = on && f & 4, edit = on && f & 8, game = on && f & 16;
-  $('#state').textContent = !on ? '连不到 S3-B' : edit ? '编辑中，触摸暂停' : !a ? '找不到 S3-A' : game ? '映射中' : '没有键位';
-  $('#detail').textContent = !on ? '连上 S3-B 的 Wi-Fi 后刷新。' : !a ? '检查两块板之间的连接和 S3-A 的电源。' : !(kb || ms) ? WHY[d] || WHY[0]
-    : edit ? '绑定按键时手机上的触摸会暂停，绑好自动恢复。' : '键盘鼠标的操作正在送到手机。';
-  $('#dot').style.background = !on || !a || !(kb || ms) ? 'var(--warn)' : 'var(--good)';
+let why = 0, phoneOk = 1, lastIos = null, count, cuts = 0, detail = '';   // count：手机收走几笔触摸；cuts：自动重接几次
+/** 说明文本后面接上手机实际收到几笔：按键盘时数字会增加，代表板子到手机这一段是通的 */
+function showDetail() {
+  const num = count === undefined ? '' : (phoneOk ? ` 手机已收到 ${count} 次触摸${cuts ? `，自动重连 ${cuts} 次` : ''}。` : cuts ? ` 已自动重连 ${cuts} 次。` : '');
+  const t = detail + (flags >= 0 ? num : '');
+  if ($('#detail').textContent !== t) $('#detail').textContent = t;
+}
+function status(f, d = 0, phone = 1) {
+  const pOk = phone === 1, changed = f !== flags || d !== why || phone !== phoneOk || iosMode !== lastIos;
+  flags = f; why = d; phoneOk = phone; lastIos = iosMode;
+  if (!changed && $('#chain').childElementCount) { showDetail(); return; }
+  const on = f >= 0, a = on && f & 1, kb = on && f & 2, ms = on && f & 4, edit = on && f & 8, game = on && f & 16, km = kb || ms;
+  const modeName = iosMode ? 'iPhone／iPad' : 'Android';
+  $('#state').textContent = !on ? '连不到 S3-B' : edit ? '编辑中，触摸暂停' : !a ? '找不到 S3-A' : !km ? '没侦测到键鼠'
+    : !game ? '还没有保存键位' : phone === 2 ? '手机没有动静' : !pOk ? '手机还没连上 S3-B' : `映射中 · ${modeName}`;
+  detail = !on ? '连上 S3-B 的 Wi-Fi 后刷新。'
+    : !a ? '检查两块板之间的连接和 S3-A 的电源。'
+    : !km ? WHY[d] || WHY[0]
+    : edit ? '绑定按键时手机上的触摸会暂停，绑好自动恢复。'
+    : !game ? '摆好按键后点「保存」写入 S3-B，游戏里才会有触摸。'
+    : phone === 2 ? '手机可能锁屏了，或 USB 线被拔掉。解锁手机，或重插一次。'
+    : !pOk ? (iosMode ? '目前为 iPhone／iPad 模式：确认手机接在 S3-B 的 USB 口（非 COM 口），且使用的是可传数据的数据线。'
+      : '目前为 Android 模式：确认手机已开「OTG 连接」、接在 S3-B 的 USB 口（非 COM 口）且非纯充电线。')
+    : iosMode ? '正在送到手机（iPhone／iPad 系统设置需打开「辅助使用 → 缩放」并保持 1 倍）。'
+      : '键盘鼠标的操作正在送到手机' + (isIOS ? '（若接游戏的也是苹果设备，请在下方切为 iPhone／iPad）' : '') + '。';
+  showDetail();
+  $('#dot').style.background = on && a && km && !edit && game && pOk ? 'var(--good)' : 'var(--warn)';
   const node = (name, ic, lit) => { const n = el('div', { className: 'n' + (lit ? ' on' : '') }); n.innerHTML = `<b>${icon(ic)}</b>`; n.append(name); return n; };
   const seg = s => el('div', { className: 's' + (s === 1 ? ' ok' : s === 2 ? ' bad' : '') }, el('i'));
-  const s0 = !on ? 0 : kb || ms ? 1 : 2, s1 = !on ? 0 : a ? 1 : 2, s2 = on ? 1 : 2;
+  const s0 = !on ? 0 : km ? 1 : 2, s1 = !on ? 0 : a ? 1 : 2, s2 = !on ? 0 : pOk ? 1 : 2;
   $('#chain').replaceChildren(node(kb && !ms ? '键盘' : ms && !kb ? '鼠标' : '键鼠', 'keyboard', s0 === 1), seg(s0), node('S3-A', 'chip', s1 === 1), seg(s1),
-    node('S3-B', 'chip', on), seg(s2), node('网页', 'globe', on));
+    node('S3-B', 'chip', on), seg(s2), node(iosMode ? '苹果' : '安卓', 'phone', on && pOk));
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(pollTimer);
+    if (capture) fetch(`/api/poll?since=${since}&edit=0`, { cache: 'no-store' }).catch(() => {});
+  } else poll();
+});
 
 // ------------------------------------------------------------ 轮盘轨迹（计算在 hand.js；采样流程和 APP 的 HandActivity 相同）
 let hand = null, handSeen = -1, handBusy = false, handWait = null;   // handWait：录好但还没写进 S3-B 的（断线时）
@@ -1577,7 +1632,131 @@ const IOS_NOTE = 'iPhone／iPad 要打开「设置 → 辅助使用 → 缩放�
   '最多同时 6 根手指，截屏上的橙色菱形「垫底」要拖到游戏里的空白处。iPhone 不会告诉 S3-B 手机怎么放，上面的「手机横放方向」要自己选对。iPhone 上没有 APP，键位都在这个网页调。' +
   '游戏光标用系统的圆形指针：要打开「辅助使用 → 触摸 → AssistiveTouch」，按光标键后鼠标移动指针、左键点击，再按一次回到游戏。';
 const AND_NOTE = '切换后 S3-B 会重新开机，热点会自动打开，等几秒再回到这个网页。';
-let osNow = 0;
+const RETAP_MS = [0, 12, 18, 28, 45];
+const RETAP_LABELS = ['关闭', '12ms', '18ms', '28ms', '45ms'];
+const RETAP_NOTE = '缺省「关闭」（一般游戏只用「垫底」键防缩放拦截，无擡手停顿）。《和平精英》等开缩放同时按两键转视角会卡屏的游戏，请开 18ms（仍会卡可调 28ms／45ms，觉得有微顿可试 12ms）。';
+const JOY_LABELS = ['经典', '竞技', '自然', '深度'];
+const CURVE_LABELS = ['生理弧', '贝塞尔', 'S 摆线', '涡旋弧', '混合'];
+const CURVE_NOTES = [
+  '指腹四阶肌肉阻尼单弧，贴近拇指关节自然摆动。',
+  '非对称双控点三阶贝塞尔曲线，每次滑动随机切换前拱、尾钩或微反曲控点。',
+  '三阶贝塞尔叠加非整数频率手搓谐波，滑动途中走出不规则 S 型波浪微摆。',
+  '外甩螺旋膨胀＋末端回旋收钩，仿真快速甩指画圈手感。',
+  '每次起步、换向与延迟擡手滑动时，在四种不规则曲线间随机切换组合。',
+];
+// [游走%(0), 偏角°(1), 不规则度%(2), 跟手速度%(3), 斜跑±°(4), 曲线算法(5->idx6), 速度随机%(6->idx7)]
+const JOY_PRESETS = [[0, 0, 0, 70, 0, 0, 0], [35, 6, 45, 82, 5, 1, 35], [70, 13, 72, 58, 10, 4, 62], [92, 18, 90, 44, 15, 4, 85]];
+const presetToCfg = (pr, sp, hold) => [pr[0], pr[1], pr[2], pr[3], sp, hold, pr[5], pr[6]];
+const JOY_NOTES = [
+  '经典 8 向分段圆弧与微动（旧版手感；下方亦可自由切换贝塞尔／S 摆线、动态变速、斜跑随机与延迟擡手）。',
+  '双控点贝塞尔＋35% 动态变速，起步与急停最俐落（适度游走椭圆、无尖角折返）。',
+  '缺省推荐。混合不规则曲线＋62% 滑动动态变速＋游走圆心自由椭圆海（每圈不重叠）＋U 型掉头无尖角，兼具真手轨迹与跟手操控。',
+  '最大跨度游走圆心＋混合不规则手搓曲线＋85% 大幅忽快忽慢动态变速，指针轨迹变化最奔放。',
+];
+let osNow = 0, retapMs = 0, joyStyle = 2, joyCfg = presetToCfg(JOY_PRESETS[2], 10, 0), joyHoldMem = 300;
+const joyTabs = tabs(JOY_LABELS, 2, k => applyJoyPreset(k));
+$('#joyStyle').append(joyTabs);
+$('#joyNote').textContent = JOY_NOTES[joyStyle];
+function joyCustom() {
+  const pr = JOY_PRESETS[joyStyle] || JOY_PRESETS[2];
+  return [0, 1, 2, 3].some(i => joyCfg[i] !== pr[i]) || (joyStyle > 0 && joyCfg[4] !== pr[4]) || joyCfg[6] !== pr[5] || joyCfg[7] !== pr[6];
+}
+function joySlider(to, name, fmt, idx, lo, hi, step = 1) {
+  const snap = v => clamp(Math.round(v / step) * step, lo, hi);
+  const out = el('span', {}, fmt(joyCfg[idx]));
+  field(to, name, out, sliderEl(clamp((joyCfg[idx] - lo) / (hi - lo), 0, 1),
+    t => { const v = snap(lo + t * (hi - lo)); joyCfg[idx] = v; out.textContent = fmt(v); },
+    () => saveJoyCfg()));
+}
+function renderJoySliders(to) {
+  segments(to, '滑动曲线算法', CURVE_LABELS, joyCfg[6], c => {
+    joyCfg[6] = c;
+    if (c > 0 && !joyCfg[2]) joyCfg[2] = 55;
+    saveJoyCfg();
+  });
+  note(to, CURVE_NOTES[joyCfg[6]] || CURVE_NOTES[4]);
+  if (joyStyle > 0) {
+    joySlider(to, '圈幅与圆心游走', v => v + '%', 0, 0, 100, 1);
+    joySlider(to, '方向随机偏角', v => v + '°', 1, 0, 25, 1);
+  }
+  if (joyStyle > 0 || joyCfg[6] > 0) {
+    joySlider(to, '曲线弯曲与不规则度', v => v + '%', 2, 0, 100, 1);
+  }
+  if (joyStyle > 0) {
+    joySlider(to, '整体跟手速度', v => v + '%', 3, 10, 100, 1);
+  }
+  joySlider(to, '滑动速度随机变化', v => v ? v + '%' : '固定', 7, 0, 100, 1);
+  note(to, '控制单次滑动过程中的忽快忽慢程度（起手爆发、中途微顿与次段加速）以及每笔快慢差异，拒绝固定等速滑动；不规则度控制贝塞尔控点歪斜与摆线波幅。');
+  if (joyCustom()) to.append(el('button', { className: 'btn wide', style: 'margin-top:12px', textContent: '恢复此档缺省参数', on: { click: () => applyJoyPreset(joyStyle) } }));
+}
+function renderSprintJitter(to) {
+  joySlider(to, '斜向奔跑随机范围', v => v ? '±' + v + '°' : '关闭', 4, 0, 30, 1);
+  note(to, '单次按住斜向奔跑（Shift＋左前／右前）期间，角度在此范围内持续平滑往复游走，而非只在按下时抽一次；0° 为固定角度。');
+}
+function renderJoyHold(to) {
+  toggle(to, '轮盘延迟擡手', joyCfg[5] > 0, on => {
+    if (on) joyCfg[5] = joyHoldMem || 300;
+    else { if (joyCfg[5] > 0) joyHoldMem = joyCfg[5]; joyCfg[5] = 0; }
+    saveJoyCfg();
+  });
+  if (joyCfg[5] > 0) joySlider(to, '延迟擡手时间', v => v + ' ms', 5, 40, 2000, 20);
+  note(to, '仿真真手拇指不频繁离屏：放开方向键后先滑回轮盘中心停住（角色立即停步），在延迟时间内按其他方向键会直接滑过去而不重新擡手按下；超过时间未按键才擡起手指。');
+}
+function refreshJoyUI() {
+  joyTabs.select(joyStyle);
+  $('#joyNote').textContent = JOY_NOTES[joyStyle];
+  const box = $('#joyTune');
+  box.replaceChildren();
+  renderJoySliders(box);
+  renderSprintJitter(box);
+  renderJoyHold(box);
+  if (sel === JOY) panel();
+}
+refreshJoyUI();
+function applyJoyPreset(k) {
+  const pr = JOY_PRESETS[k] || JOY_PRESETS[2];
+  const keepHold = joyCfg[5], keepSp = k === 0 ? joyCfg[4] : pr[4];
+  joyStyle = k;
+  joyCfg = presetToCfg(pr, keepSp, keepHold);
+  saveJoyCfg();
+}
+let joySaved = [joyStyle, ...joyCfg];
+async function saveJoyCfg() {
+  const prev = joySaved;
+  refreshJoyUI();
+  const cur = [joyStyle, ...joyCfg];
+  try {
+    const r = await (await fetch('/api/joy', { method: 'POST', body: cur.join(',') })).json();
+    if (!r.ok) throw Error();
+    joySaved = cur;
+    toast('已存好，马上生效');
+  } catch (e) {
+    joyStyle = prev[0];
+    joyCfg = prev.slice(1);
+    refreshJoyUI();
+    toast('没有存好，请再试一次');
+  }
+}
+const retapIdx = () => { const k = RETAP_MS.indexOf(retapMs); return k < 0 ? 0 : k; };
+const retapTabs = tabs(RETAP_LABELS, 0, k => saveRetap(RETAP_MS[k]));
+$('#retap').append(retapTabs);
+$('#retapNote').textContent = RETAP_NOTE;
+async function saveRetap(ms) {
+  const prev = retapMs;
+  retapMs = ms;
+  retapTabs.select(retapIdx());
+  if (sel === LOOK || sel === DUMMY) panel();
+  try {
+    const r = await (await fetch('/api/retap', { method: 'POST', body: String(ms) })).json();
+    if (!r.ok) throw Error();
+    toast('已存好，马上生效');
+  } catch (e) {
+    retapMs = prev;
+    retapTabs.select(retapIdx());
+    if (sel === LOOK || sel === DUMMY) panel();
+    toast('没有存好，请再试一次');
+  }
+}
 const osTabs = tabs(['Android', 'iPhone／iPad'], 0, async k => {
   const ios = k === 1;
   if (!await ask(`改成「${ios ? 'iPhone／iPad' : 'Android'}」？`, 'S3-B 会重新开机，手机要重新接上。键位会保留。', '切换')) { osTabs.select(osNow); return; }
@@ -1590,7 +1769,7 @@ const osTabs = tabs(['Android', 'iPhone／iPad'], 0, async k => {
   } catch (e) { toast('切换失败'); osTabs.select(osNow); }
 });
 $('#os').append(osTabs);
-function showOs(ios) { osNow = ios ? 1 : 0; osTabs.select(osNow); $('#osNote').textContent = ios ? IOS_NOTE : AND_NOTE; }
+function showOs(ios) { osNow = ios ? 1 : 0; osTabs.select(osNow); $('#retapRow').hidden = !ios; $('#osNote').textContent = ios ? IOS_NOTE : AND_NOTE; }
 showOs(false);
 
 const snWait = 'S3-B 重新开机中，约 10 秒后刷新这个网页';
@@ -1630,6 +1809,19 @@ fetch('/api/info').then(r => r.json()).then(i => {
   iosMode = !!i.ios;
   cursorUI();
   if (i.dummy) dummy = { x: i.dummy[0], y: i.dummy[1] };
+  if (i.retap !== undefined && RETAP_MS.includes(i.retap)) { retapMs = i.retap; retapTabs.select(retapIdx()); }
+  if (i.joy !== undefined && i.joy >= 0 && i.joy < JOY_LABELS.length) {
+    joyStyle = i.joy;
+    const pr = JOY_PRESETS[joyStyle] || JOY_PRESETS[2];
+    if (Array.isArray(i.joycfg) && i.joycfg.length === 8) {
+      joyCfg = i.joycfg.map(x => Number(x) || 0);
+      if (joyCfg[5] > 0) joyHoldMem = joyCfg[5];
+    } else {
+      joyCfg = presetToCfg(pr, pr[4], 0);
+    }
+    joySaved = [joyStyle, ...joyCfg];
+    refreshJoyUI();
+  }
   draw(true);
   if (i.up === undefined) return;                       // 旧固件没有诊断
   const d = $('#diag');

@@ -5,6 +5,7 @@
 #include <string.h>
 #include "../common/kmlink/kmlink.h"
 #include "../input-side/main/hid_iface.h"
+#include "../input-side/main/iface_order.h"
 #include "../input-side/main/kbd_parser.h"
 #include "../input-side/main/mouse_parser.h"
 #include "../input-side/main/usb_watch.h"
@@ -45,6 +46,12 @@ static void test_mouse(void)
     // 2.4G 組合接收器：鼠標在 Report ID 6，前面還有其他集合
     n = unhex("050c0901a101850319002a3c031500263c03950175108100c005010980a101850205011981298315002501950375018102950175058101c005010906a101850105071500250119002977957875018102c005010902a10185060901a1000509190129031500250195057501810295017503810105010930093109381581257f750895038106c0c006ffff0901a10185050901150026ff00750895038102c0", d);
     assert(mouse_parse_descriptor(d, n, &m) && m.report_id == 6 && m.x.bit == 8 && m.y.bit == 16 && m.wheel.bit == 24);
+
+    // 側鍵分兩段宣告（1..3 一段、4..5 一段）＋頂層集合標成 Pointer（0x00010001）的接收器／軌跡球
+    n = unhex("05010901a10105091901290315002501950375018102190429059502750181029501750381010501093009311581257f750895028106c0", d);
+    assert(mouse_parse_descriptor(d, n, &m) && m.buttons.bit == 0 && m.buttons.size == 5 && m.x.bit == 8 && m.y.bit == 16);
+    uint8_t sb[] = {0x18, 4, 0xFC};                                  // 兩個側鍵按下, +4, -4
+    assert(mouse_decode(&m, sb, sizeof sb, &r) && r.buttons == 0x18 && r.dx == 4 && r.dy == -4);
 
     // 鍵盤描述符不能誤判成鼠標
     n = unhex("05010906a101050719e029e71500250195087501810295017508810395067508150026ff00050719002aff0081002501950575010508190129059102950175039103c0", d);
@@ -122,6 +129,23 @@ static void test_kbd(void)
     assert(!kbd_parse_descriptor(d, n, &m));
     n = unhex("05010980a101850205011981298315002501950375018102950175058101c0", d);
     assert(!kbd_parse_descriptor(d, n, &m));
+
+    // LED (Page 0x08) 之後先寫 Usage Min/Max 再切回 Usage Page 0x07，且外層集合為自定義 0xFF00：不能漏認
+    n = unhex("0600ff0901a101050719e029e715002501750195088102050819012905950575019102950175039103150026ff007508950619002aff0005078100c0", d);
+    assert(kbd_parse_descriptor(d, n, &m) && !m.has_id);
+    const uint8_t led_first[] = {0x01, 0x1A, 0x07, 0, 0, 0, 0};                    // Ctrl + W + D（沒有保留 byte）
+    mods = 0; memset(k, 0, sizeof k);
+    assert(kbd_decode(&m, led_first, sizeof led_first, &mods, k) && mods == 1 && k[0] == 0x1A && k[1] == 0x07 && !k[2]);
+
+    // 16-bit 鍵碼陣列（Report Size = 16）＋超過 12 個前置獨立按鍵位元欄位
+    n = unhex("05010906a10185020507"
+              "09e009e109e209e309e409e509e609e709680969096a096b096c096d096e096f"
+              "15002501750195108102"
+              "150026ff0019002aff00751095048100c0", d);
+    assert(kbd_parse_descriptor(d, n, &m) && m.has_id && m.n == 17);
+    const uint8_t k16[] = {2, 0x05, 0x00, 0x1A, 0x00, 0x04, 0x00, 0, 0, 0, 0};     // 左 Ctrl + 左 Alt + W + A
+    mods = 0; memset(k, 0, sizeof k);
+    assert(kbd_decode(&m, k16, sizeof k16, &mods, k) && mods == 5 && k[0] == 0x1A && k[1] == 4 && !k[2]);
     srand(3);
     for (int i = 0; i < 200000; i++) {                                           // 真的描述符隨機改壞，配合 ASan
         uint8_t src[256]; size_t l = unhex("05010906a1018501050719e029e71500250175019508810205071900296f95708102c0", src);
@@ -195,6 +219,28 @@ static void test_iface(void)
     const uint8_t bm[3] = {0x02, 0x05, 0xFB};
     assert(hid_iface_input(&f, bm, 3, &s) && s.buttons == 2 && s.dx == 5 && s.dy == -5);
     assert(hid_iface_boot_mouse(&f, NULL, 0) && f.layout.x.size == 8);                       // 沒有描述符也用 Boot
+
+    // 6. 雙 Boot 鍵盤介面的附帶介面（燈效／多媒體，帶 Report ID 1 但無鍵盤鍵）：絕不能當成 8 byte 鍵盤把 0x01 讀成左 Ctrl 常按
+    n = unhex("0600ff0901a10185010902150026ff00750895088102c0", d);
+    assert(!hid_iface_boot_keyboard(&f, d, n) && !f.kbd && !f.mouse && !f.fixed);
+    s = (hid_state_t){0};
+    const uint8_t idle_id1[9] = {0x01, 0, 0, 0, 0, 0, 0, 0, 0};
+    assert(!hid_iface_input(&f, idle_id1, sizeof idle_id1, &s) && s.mods == 0);
+    // 讀不到描述符時才退回 8 byte Boot，且收到 9 byte（帶 Report ID）時仍不能誤把首 byte 當成 Ctrl
+    assert(hid_iface_boot_keyboard(&f, NULL, 0) && f.kbd && f.fixed && !f.parsed);
+    {   // 有鍵盤按鍵但排法看不懂（按鍵陣列沒對齊 byte）：退回標準 8 byte，不能整把沒反應
+        static const uint8_t odd[] = {0x05,1,0x09,6,0xA1,1,0x75,4,0x95,1,0x81,1,0x05,7,0x19,0,0x29,0x65,0x15,0,0x25,0x65,0x75,8,0x95,6,0x81,0,0xC0};
+        const uint8_t w[8] = {0, 0, 0x1A}, id[2] = {1, 0};
+        hid_state_t k = {0};
+        assert(hid_iface_boot_keyboard(&f, odd, sizeof odd) && f.kbd && f.fixed && !f.parsed);
+        hid_iface_input(&f, w, 8, &k);
+        assert(k.keys[0] == 0x1A && !k.mods);
+        hid_iface_input(&f, id, 2, &k);                     // 不是 8 byte 的不讀，Report ID 1 不會變成左 Ctrl
+        assert(k.keys[0] == 0x1A && !k.mods);
+    }
+    assert(!hid_iface_input(&f, idle_id1, sizeof idle_id1, &s) && s.mods == 0);
+    const uint8_t boot_ctrl[8] = {0x01, 0, 0x06, 0, 0, 0, 0, 0};
+    assert(!hid_iface_input(&f, boot_ctrl, sizeof boot_ctrl, &s) && s.mods == 1 && s.keys[0] == 0x06);
 
     srand(5);                                                                                 // 隨機改壞描述符和報告，配合 ASan
     for (int i = 0; i < 100000; i++) {
@@ -276,10 +322,164 @@ static void test_watch(void)
     assert(usb_config_useful(kb, sizeof kb) && usb_config_useful(hubc, sizeof hubc) && !usb_config_useful(card, sizeof card));
     assert(!usb_config_useful(kb, 12) && !usb_config_useful(kb, 0) && !usb_config_useful((const uint8_t[]){0, 4, 3}, 3));
     s = (usb_seen_t){.conn = true, .kbd = true, .idle = true, .devices = 3, .ready = 2, .hubs = 1};
-    s.channels = 8; assert(run(&w, s, &t, 60000, &d) < 0 && d == KMLINK_D_FULL);
+    s.channels = 8; assert(run(&w, s, &t, 9000, &d) > 0 && d == KMLINK_D_FULL);              // 重來一次，真正的鍵鼠會先拿到通道
     // 時間回繞
     w = (usb_watch_t){0}; t = UINT32_MAX - 1000; usb_watch(&w, &stuck, t, &d);
     assert(run(&w, stuck, &t, 9000, &d) == 4000);
 }
 
-int main(void) { test_mouse(); test_kbd(); test_iface(); test_link(); test_watch(); puts("全部通過"); }
+// 一個設備一直識別失敗時，重新連接會讓鍵盤也消失再回來。次數要算在一起，不能每次清零（2026-12-17 修：以前鍵盤每 6 秒斷一次，沒有上限）
+static int reconnects(bool idle, int ms, bool fixed_later)
+{
+    usb_watch_t w = {0}; uint8_t d = 0; int n = 0; uint32_t t = 0, up = 0;
+    while (t < (uint32_t)ms) {
+        const uint32_t e = t - up;
+        usb_seen_t s = {.conn = e > 300, .idle = idle};
+        if (e > 700) s.devices = s.ready = s.hubs = 1;
+        if (e > 1300) { s.devices = s.ready = 2; s.kbd = true; }
+        if (e > 1800) { if (fixed_later && n) { s.devices = s.ready = 3; s.mouse = true; } else s.fails = 1; }
+        s.channels = s.devices + s.hubs + s.kbd + s.mouse;
+        if (usb_watch(&w, &s, t, &d)) { n++; t += 900; up = t; }
+        t += 250;
+    }
+    assert(d == (fixed_later ? KMLINK_D_OK : KMLINK_D_FAILED));
+    return n;
+}
+
+static void test_watch_loop(void)
+{
+    assert(reconnects(false, 600000, false) == 1);         // 正在用：只試一次
+    assert(reconnects(true, 600000, false) == 2);          // 閒著：最多兩次
+    assert(reconnects(true, 600000, true) == 1);           // 第二次就認到了：停
+    // 用戶拔掉壞的、換一個也失敗：重新計次數，要再試
+    usb_watch_t w = {0}; uint32_t t = 0; uint8_t d;
+    usb_seen_t s = {.conn = true, .kbd = true, .idle = true, .devices = 3, .ready = 3, .hubs = 1, .channels = 5, .fails = 1};
+    for (int i = 0; i < 2; i++) assert(run(&w, s, &t, 60000, &d) > 0);
+    assert(run(&w, s, &t, 600000, &d) < 0);
+    s.devices = s.ready = 2; usb_watch(&w, &s, t += 250, &d);
+    assert(run(&w, s, &t, 9000, &d) > 0);
+
+    // 輸出端點拿掉、間隔 0 改 10；長度不變，其他設備的端點不動
+    uint8_t c[] = {9, 2, 64, 0, 2, 1, 0, 0xA0, 50, 9, 4, 0, 0, 2, 3, 1, 1, 0, 9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0, 7, 5, 0x02, 3, 8, 0, 4, 7, 5, 0x81, 3, 8, 0, 0,
+                   9, 4, 1, 0, 2, 8, 6, 80, 0, 7, 5, 0x83, 2, 64, 0, 0, 7, 5, 4, 2, 64, 0, 0};
+    uint8_t want[sizeof c]; memcpy(want, c, sizeof c);
+    want[13] = 1; want[28] = 0xFF; want[40] = 10;
+    usb_config_trim(c, sizeof c); assert(!memcmp(c, want, sizeof c));
+    usb_config_trim(c, sizeof c); assert(!memcmp(c, want, sizeof c));                        // 再做一次也一樣
+    srand(9);
+    for (int i = 0; i < 100000; i++) {
+        size_t l = 1 + rand() % sizeof c; uint8_t *p = malloc(l); memcpy(p, c, l);
+        for (int e = rand() % 5; e > 0; e--) p[rand() % l] = rand();
+        usb_config_trim(p, l); free(p);
+    }
+}
+
+// 通道有限時誰先開。一個設備的介面用字串表示：K、M = 標準鍵盤、鼠標，m = 非標準的鼠標，x = 看不懂的；小寫 f 接在後面 = 假的，不會送資料
+typedef struct { iface_info_t w[12], o[6]; char wt[12], ot[6]; bool wf[12], of[6], done[12]; int n, used; } sim_t;
+
+static void sim_plug(sim_t *s, const char *dev, uint8_t addr)
+{
+    s->used++;
+    // 'z' 代表標稱 Boot 鍵盤的無效廠商介面（與 'K' 一樣是 Boot 鍵盤參數，但打開讀完描述符會被關掉）
+    bool first = true;
+    for (; *dev; dev++) {
+        const bool boot = *dev == 'K' || *dev == 'M' || *dev == 'z';
+        s->w[s->n] = (iface_info_t){.addr = addr, .used = true, .boot = boot, .first = boot && first, .kbd = *dev == 'K' || *dev == 'z', .mouse = *dev == 'M'};
+        if (boot) first = false;
+        s->wt[s->n] = *dev;
+        if (dev[1] == 'f') { s->wf[s->n] = true; dev++; }
+        s->n++;
+    }
+}
+
+static bool sim_open(sim_t *s)                             // 同 main.c 的 open_waiting，通道 8 個
+{
+    bool skip[12] = {0}, opened = false;
+    while (true) {
+        int best = -1, rank = 9;
+        for (int i = 0; i < s->n; i++) if (s->w[i].used && !skip[i]) {
+            int r = iface_rank(s->w, s->n, i, s->o, 6);
+            if (r < 0) s->w[i].used = false;
+            else if (r < rank) { best = i; rank = r; }
+        }
+        if (best < 0) return opened;
+        skip[best] = true;
+        int f = 0;
+        while (f < 6 && s->o[f].used) f++;
+        if (f == 6 || s->used >= 8) {
+            int v = iface_victim(&s->w[best], rank, s->o, 6);
+            if (v >= 0) { assert(!s->o[v].seen); s->o[v].used = false; s->used--; skip[best] = false; }
+            continue;
+        }
+        s->w[best].used = false;
+        if (s->wt[best] == 'z') continue;                  // 標稱 Boot 鍵盤但描述符無鍵鼠欄位：打開看過後立刻關閉釋放通道
+        bool k = s->wt[best] == 'K', m = s->wt[best] == 'M', hk, hm;
+        if (s->wt[best] == 'm') { iface_have(&s->w[best], s->o, 6, &hk, &hm); m = !hm; }
+        if (!k && !m) continue;
+        s->o[f] = (iface_info_t){.addr = s->w[best].addr, .used = true, .boot = s->w[best].boot, .kbd = k, .mouse = m, .real_kbd = k && rank < 2, .real_mouse = m && rank < 2};
+        s->of[f] = s->wf[best];
+        s->used++;
+        opened = true;
+    }
+}
+
+static void sim_use(sim_t *s, uint8_t addr)                // 用戶動了這個設備的鍵盤和鼠標
+{
+    for (int i = 0; i < 6; i++) if (s->o[i].used && !s->of[i] && s->o[i].addr == addr) {
+        s->o[i].seen = true; s->o[i].real_kbd |= s->o[i].kbd; s->o[i].real_mouse |= s->o[i].mouse;
+    }
+}
+
+static bool works(const sim_t *s, uint8_t addr, bool mouse)
+{
+    for (int i = 0; i < 6; i++) if (s->o[i].used && !s->of[i] && s->o[i].addr == addr && (mouse ? s->o[i].mouse : s->o[i].kbd)) return true;
+    return false;
+}
+
+static void test_order(void)
+{
+    static const struct { int hubs; const char *a, *b; } CASES[] = {
+        {1, "K", "M"}, {2, "K", "M"},
+        {1, "KMfx", "m"}, {2, "KMfx", "m"},                // 電競鍵盤帶假鼠標＋非標準的真鼠標：以前真鼠標永遠不開
+        {2, "KMfx", "M"}, {2, "KxMf", "MKfx"}, {1, "KMf", "MKf"},
+        {2, "xK", "xM"},                                   // 標準介面不是第一個
+        {1, "KMfx", "x m"},
+    };
+    for (unsigned c = 0; c < sizeof CASES / sizeof *CASES; c++) for (int order = 0; order < 2; order++) {
+        const char *a = CASES[c].a, *b = CASES[c].b;
+        // 開機時都插著
+        sim_t s = {.used = 2 * CASES[c].hubs};
+        sim_plug(&s, order ? b : a, order ? 2 : 1); sim_plug(&s, order ? a : b, order ? 1 : 2);
+        sim_open(&s);
+        assert(works(&s, 1, false) && works(&s, 2, true) && s.used <= 8);
+        // 先插一個、用過了，再插另一個
+        s = (sim_t){.used = 2 * CASES[c].hubs};
+        sim_plug(&s, order ? b : a, order ? 2 : 1); sim_open(&s); sim_use(&s, order ? 2 : 1);
+        if (s.used >= 8) continue;                         // 連新設備都認不了：usb_watch 會重新連接，變成上面那種
+        sim_plug(&s, order ? a : b, order ? 1 : 2); sim_open(&s);
+        assert(works(&s, 1, false) && works(&s, 2, true) && s.used <= 8);
+    }
+    // 鍵鼠套裝接收器單獨用，標準和非標準的鼠標都要開
+    sim_t s = {.used = 2}; sim_plug(&s, "KMx", 1); sim_open(&s); assert(works(&s, 1, false) && works(&s, 1, true));
+    s = (sim_t){.used = 2}; sim_plug(&s, "Km", 1); sim_open(&s); assert(works(&s, 1, false) && works(&s, 1, true));
+    // 雙 Boot 鍵盤介面的電競／磁軸鍵盤：同一設備只開第一個真鍵盤，不再重複開第二個 Boot 鍵盤；若第一個是假廠商介面 (z) 關掉後，第二個仍能接手
+    s = (sim_t){.used = 2}; sim_plug(&s, "KKf", 1); sim_plug(&s, "M", 2); sim_open(&s);
+    int kcnt = 0; for (int i = 0; i < 6; i++) if (s.o[i].used && s.o[i].addr == 1 && s.o[i].kbd) kcnt++;
+    assert(kcnt == 1 && works(&s, 1, false) && works(&s, 2, true));
+    s = (sim_t){.used = 2}; sim_plug(&s, "zK", 1); sim_plug(&s, "M", 2); sim_open(&s);
+    kcnt = 0; for (int i = 0; i < 6; i++) if (s.o[i].used && s.o[i].addr == 1 && s.o[i].kbd) kcnt++;
+    assert(kcnt == 1 && works(&s, 1, false) && works(&s, 2, true));
+    // 兩層擴展塢＋有線鍵盤＋無線接收器：通道剛好不夠。在有線鍵盤按過鍵，就把接收器沒用過的鍵盤讓給它的鼠標
+    for (int order = 0; order < 2; order++) for (int std = 0; std < 2; std++) {
+        s = (sim_t){.used = 4};
+        if (order) sim_plug(&s, "KMf", 1);
+        sim_plug(&s, std ? "KMx" : "Km", 2);
+        if (!order) sim_plug(&s, "KMf", 1);
+        sim_open(&s); assert(works(&s, 1, false) && works(&s, 2, false) && !works(&s, 2, true));
+        assert(!sim_open(&s));                             // 還沒有證據：不動
+        sim_use(&s, 1); sim_open(&s);
+        assert(works(&s, 1, false) && works(&s, 2, true) && s.used <= 8);
+    }
+}
+
+int main(void) { test_mouse(); test_kbd(); test_iface(); test_link(); test_watch(); test_watch_loop(); test_order(); puts("全部通過"); }

@@ -20,6 +20,7 @@
 #include "version.h"
 #include "kmlink.h"
 #include "mapper.h"
+#include "ios_look.h"
 #include "usb.h"
 #include "usbid.h"
 #include "web.h"
@@ -42,7 +43,7 @@ static volatile int8_t active_src = -1;     // 目前用哪個來源，-1 = 都�
 static portMUX_TYPE src_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static SemaphoreHandle_t lock;              // 保護以下設定和映射狀態
-static profile_t profile;
+static profile_t profile = {.look_mode = LOOK_RELAY};
 static uint8_t raw[PROFILE_MAX_LEN];        // 原始 profile，供 APP 讀回
 static uint16_t raw_len;
 static volatile uint8_t revision;           // 每寫入一次加一；開機時隨機，APP 和網頁看到變了就重新讀取
@@ -53,6 +54,9 @@ static bool ext_on;                         // 有用 ext_map；否則照 profil
 static hand_t hand;                         // 輪盤手勢模型（所有遊戲共用），mapper.hand 指向這裡
 static uint8_t hand_raw[HAND_MAX_LEN];      // 原始格式，供網頁讀回
 static uint16_t hand_raw_len;
+static uint8_t joy_style = JOY_STYLE_DEFAULT; // 輪盤擬真風格（存在 NVS "keymap"/"joycfg"，預設 JOY_NATURAL）
+static joy_tune_t joy_tune;                 // 輪盤擬真細調參數與延遲抬手設定
+static volatile uint8_t joy_rev, joy_writer; // 輪盤參數版本與最後寫入者（供 APP 與網頁自動同步）
 static bool edit_mode;
 static uint8_t edit_src;                    // EDIT_APP | EDIT_WEB
 static uint32_t web_edit_ms;                // 網頁最後一次要求保持編輯的時間
@@ -146,13 +150,111 @@ void app_hand_info(uint8_t out[5])
 
 static void load_hand(void)
 {
+    joy_rev = (uint8_t)esp_random();
+    joy_tune = joy_preset_tune(joy_style);
+    mapper.joy_style = joy_style;
+    mapper.joy_tune = joy_tune;
+    mapper.joy_tune_custom = true;
     static uint8_t buf[HAND_MAX_LEN];
     size_t len = sizeof buf;
     nvs_handle_t h;
     if (nvs_open("keymap", NVS_READONLY, &h) != ESP_OK) return;
+    uint8_t jblob[10];
+    size_t jlen = sizeof jblob;
+    uint8_t js;
+    if (nvs_get_blob(h, "joycfg", jblob, &jlen) == ESP_OK && (jlen == 10 || jlen == 8) && joy_style_valid(jblob[0])) {
+        joy_style = jblob[0];
+        joy_tune_t def = joy_preset_tune(joy_style);
+        joy_tune = (joy_tune_t){
+            .roam_pct = jblob[1], .angle_deg = jblob[2], .arc_pct = jblob[3],
+            .speed_pct = jblob[4], .sprint_jitter = jblob[5],
+            .hold_ms = (uint16_t)(jblob[6] | ((uint16_t)jblob[7] << 8)),
+            .curve_algo = jlen == 10 ? jblob[8] : def.curve_algo,
+            .speed_var = jlen == 10 ? jblob[9] : def.speed_var,
+        };
+        joy_tune_sanitize(&joy_tune);
+        mapper.joy_style = joy_style;
+        mapper.joy_tune = joy_tune;
+    } else if (nvs_get_u8(h, "joy", &js) == ESP_OK && joy_style_valid(js)) {
+        joy_style = mapper.joy_style = js;
+        joy_tune = mapper.joy_tune = joy_preset_tune(js);
+    }
     bool ok = nvs_get_blob(h, "hand", buf, &len) == ESP_OK && apply_hand(buf, len);
     nvs_close(h);
     if (ok) ESP_LOGI(TAG, "已載入輪盤手勢：%u 條推出、%u 條轉向", hand.n_push, hand.n_turn);
+}
+
+void app_joy_rev(uint8_t out[2]) { out[0] = joy_rev; out[1] = joy_writer; }
+
+void app_get_joy_cfg(uint8_t *style, uint16_t out[8])
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    *style = joy_style;
+    out[0] = joy_tune.roam_pct;
+    out[1] = joy_tune.angle_deg;
+    out[2] = joy_tune.arc_pct;
+    out[3] = joy_tune.speed_pct;
+    out[4] = joy_tune.sprint_jitter;
+    out[5] = joy_tune.hold_ms;
+    out[6] = joy_tune.curve_algo;
+    out[7] = joy_tune.speed_var;
+    xSemaphoreGive(lock);
+}
+
+uint8_t app_set_joy_cfg(uint8_t source, uint8_t style, const uint16_t cfg[8])
+{
+    if (!joy_style_valid(style)) return 0;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    joy_tune_t tn;
+    if (cfg) {
+        tn = (joy_tune_t){
+            .roam_pct = cfg[0] > 255 ? 255 : (uint8_t)cfg[0],
+            .angle_deg = cfg[1] > 255 ? 255 : (uint8_t)cfg[1],
+            .arc_pct = cfg[2] > 255 ? 255 : (uint8_t)cfg[2],
+            .speed_pct = cfg[3] > 255 ? 255 : (uint8_t)cfg[3],
+            .sprint_jitter = cfg[4] > 255 ? 255 : (uint8_t)cfg[4],
+            .hold_ms = cfg[5],
+            .curve_algo = cfg[6] > 255 ? 255 : (uint8_t)cfg[6],
+            .speed_var = cfg[7] > 255 ? 255 : (uint8_t)cfg[7],
+        };
+    } else {
+        tn = joy_preset_tune(style);
+        tn.hold_ms = joy_tune.hold_ms;
+        if (style == JOY_CLASSIC) tn.sprint_jitter = joy_tune.sprint_jitter;
+    }
+    joy_tune_sanitize(&tn);
+    if (mapper.joy_style != style) {
+        mapper.joy_style = style;
+        mapper.joy_launching = mapper.joy_releasing = false;
+    }
+    if (!tn.hold_ms && mapper.joy_holding) {
+        mapper.joy_holding = mapper.joy_hold_sprint = false;
+        mapper.touch[0].down = false;
+        mapper.joy_px = mapper.joy_py = mapper.joy_vx = mapper.joy_vy = mapper.joy_hx = mapper.joy_hy = mapper.joy_ahx = mapper.joy_ahy = 0;
+    }
+    joy_style = style;
+    joy_tune = tn;
+    mapper.joy_tune = tn;
+    mapper.joy_tune_custom = true;
+    joy_writer = source;
+    joy_rev++;
+    xSemaphoreGive(lock);
+
+    uint8_t blob[10] = {
+        style, tn.roam_pct, tn.angle_deg, tn.arc_pct, tn.speed_pct, tn.sprint_jitter,
+        (uint8_t)(tn.hold_ms & 0xFF), (uint8_t)(tn.hold_ms >> 8), tn.curve_algo, tn.speed_var,
+    };
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("keymap", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, "joycfg", blob, sizeof blob);
+        if (err == ESP_OK) err = nvs_set_u8(h, "joy", style);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "%s寫入輪盤設定 風格=%u 曲線=%u 游走=%u 偏角=%u 不規則=%u 速度=%u 變速=%u 斜跑=%u 延遲抬手=%ums，存檔 %s",
+             source == EDIT_WEB ? "網頁" : "APP ", style, tn.curve_algo, tn.roam_pct, tn.angle_deg, tn.arc_pct, tn.speed_pct, tn.speed_var, tn.sprint_jitter, tn.hold_ms, esp_err_to_name(err));
+    return err == ESP_OK ? 1 : 2;
 }
 
 static void load_profile(void)
@@ -168,7 +270,10 @@ static void load_profile(void)
         nvs_close(h);
     }
     revision = (uint8_t)esp_random();
-    if (!ok) mapper.game_mode = false;      // 還沒設定鍵位時不輸出觸控
+    if (!ok) {
+        profile.look_mode = LOOK_RELAY;
+        mapper.game_mode = false;      // 還沒設定鍵位時不輸出觸控
+    }
     ESP_LOGI(TAG, "%s", ok ? "已載入鍵位" : "沒有鍵位，等待 APP 寫入");
 }
 
@@ -333,20 +438,40 @@ static void cmd_feed(cmd_rx_t *c, uint8_t b)
 }
 
 // iOS 墊底手指的位置（遊戲畫面比例，和鍵位同一個座標），存在 NVS "usb"/"dummy"（x 高 16 位、y 低 16 位）。
-// 網頁上拖動「墊底」標記設定；預設遊戲畫面正上方邊緣
-static volatile uint16_t dummy_gx = 32768, dummy_gy = 655;
+// 網頁上拖動「墊底」標記設定；預設遊戲畫面左半部上方空白邊緣（避開 0.50 左右半屏視角分界線、左上隊友欄與頂部中間通知中心）
+static volatile uint16_t dummy_gx = 22938, dummy_gy = 655;
+// iOS 開縮放三指防卡視角抬手檔位（0 關閉／12／18／28／45 ms，預設 0 關閉），存在 NVS "usb"/"retap"
+static volatile uint8_t ios_retap_ms = IOS_LOOK_RETAP_DEFAULT;
 
 static void load_dummy(void)
 {
     uint32_t v;
+    uint8_t r;
     nvs_handle_t h;
     if (nvs_open("usb", NVS_READONLY, &h) == ESP_OK) {
         if (nvs_get_u32(h, "dummy", &v) == ESP_OK) { dummy_gx = v >> 16; dummy_gy = v & 0xFFFF; }
+        if (nvs_get_u8(h, "retap", &r) == ESP_OK && ios_look_retap_valid(r)) ios_retap_ms = r;
         nvs_close(h);
     }
 }
 
 void app_get_dummy(uint16_t *x, uint16_t *y) { *x = dummy_gx; *y = dummy_gy; }
+uint8_t app_get_retap(void) { return ios_retap_ms; }
+
+bool app_set_retap(uint8_t ms)
+{
+    if (!ios_look_retap_valid(ms)) return false;
+    ios_retap_ms = ms;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("usb", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(h, "retap", ms);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "iOS 三指防卡視角檔位 %u ms，存檔 %s", ms, esp_err_to_name(err));
+    return err == ESP_OK;
+}
 
 bool app_set_dummy(uint16_t x, uint16_t y)
 {
@@ -471,7 +596,7 @@ void app_cursor_state(uint8_t out[5])
 {
     xSemaphoreTake(lock, portMAX_DELAY);
     uint16_t x = mapper.cursor_x * 65535 + .5f, y = mapper.cursor_y * 65535 + .5f;
-    out[0] = mapper.cursor_active ? (mapper.touch[1].down ? 3 : 1) : 0;
+    out[0] = mapper.cursor_active ? ((mapper.touch[1].down || (mapper.mouse_buttons & 1)) ? 3 : 1) : 0;
     out[1] = x; out[2] = x >> 8;
     out[3] = y; out[4] = y >> 8;
     xSemaphoreGive(lock);
@@ -581,6 +706,7 @@ static void map_task(void *arg)
     uint32_t prev = now_ms(), down_ms = 0;
     uint8_t session = 0, a_errs = 0;
     bool have_session = false, enabled = false;
+    ios_look_t ios_look = {0};
     while (true) {
         xTaskDelayUntil(&wake, 1);
         uint32_t now = now_ms();
@@ -620,6 +746,7 @@ static void map_task(void *arg)
             mapper.cursor_on = on;
             mapper.has_base = false;
             mapper.mouse_buttons = 0;
+            ios_look = (ios_look_t){0};
         } else if (edit_mode) {
             uint8_t toggle = profile.toggle_code;
             profile.toggle_code = CODE_NONE;
@@ -628,13 +755,25 @@ static void map_task(void *arg)
             mapper_step(&mapper, &profile, &in, now);
             profile.toggle_code = toggle;
             report_keys(&in, mapper.mouse_wheel - w);
+            ios_look = (ios_look_t){0};
+        } else if (usb_ios()) {
+            bool relay = profile.look_mode == LOOK_RELAY;
+            uint8_t r_ms = ios_retap_ms;
+            ios_look_step(&ios_look, &mapper, &profile, &in, now, r_ms,
+                          usb_ios_lift_settled(relay),
+                          usb_ios_dummy_wait(now, ios_look_lead_for(r_ms)),
+                          usb_ios_look_reported(relay),
+                          usb_ios_pad_seq());
         } else {
             mapper_step(&mapper, &profile, &in, now);
         }
-        if (usb_ios()) {                         // 墊底手指（網頁設定的位置，換算成手機直放座標）
-            float dx, dy;
-            mapper_to_panel(profile.rotation, dummy_gx / 65535.f, dummy_gy / 65535.f, &dx, &dy);
-            usb_set_dummy(dx, dy);
+        if (usb_ios()) {                         // 墊底手指（網頁設定的位置，換算成手機直放座標；副墊底並列在旁）
+            float gx0 = dummy_gx / 65535.f, gy0 = dummy_gy / 65535.f;
+            float gx1 = gx0 >= 0.08f ? gx0 - 0.04f : gx0 + 0.04f;
+            float dx0, dy0, dx1, dy1;
+            mapper_to_panel(profile.rotation, gx0, gy0, &dx0, &dy0);
+            mapper_to_panel(profile.rotation, gx1, gy0, &dx1, &dy1);
+            usb_set_dummy_pair(dx0, dy0, dx1, dy1, profile.look_mode == LOOK_RELAY);
         }
         for (int i = 0; i < MAPPER_SLOTS; i++) {
             panel[i].down = mapper.touch[i].down;
@@ -642,10 +781,11 @@ static void map_task(void *arg)
             else mapper_to_panel(profile.rotation, mapper.touch[i].x, mapper.touch[i].y, &panel[i].x, &panel[i].y);
         }
         // Android 不再當普通鼠標和鍵盤（多數遊戲不認），累積的位移直接丟掉；
-        // iOS 游標期間 mapper 把位移和左鍵放在這裡，當滑鼠送出（系統指標）
-        bool pointer = usb_ios() && mapper.game_mode;
+        // iOS 游標期間由板端計算絕對座標並經絕對滑鼠送出（支援自訂呼出位置與線性游標靈敏度）
+        bool pointer = usb_ios() && mapper.game_mode && mapper.cursor_active && !test_step && !probe.n;
+        uint32_t cseq = mapper.cursor_seq;
+        float cx = mapper.cursor_x, cy = mapper.cursor_y;
         uint8_t mb = pointer ? mapper.mouse_buttons : 0;
-        int32_t mdx = pointer ? mapper.mouse_dx : 0, mdy = pointer ? mapper.mouse_dy : 0;
         mapper.mouse_dx = mapper.mouse_dy = mapper.mouse_wheel = 0;
         uint8_t min_ms = usb_ios() ? IOS_TOUCH_MS : profile.touch_ms ? profile.touch_ms : TOUCH_MS_DEFAULT;
         if (test_step) {                         // 觸控測試：只留一根腳本手指
@@ -656,8 +796,9 @@ static void map_task(void *arg)
         }
         if (probe.n) { probe_step(now, panel); min_ms = 0; }
         xSemaphoreGive(lock);
-        usb_send_touch(panel, now, min_ms);
-        if (usb_ios()) usb_send_mouse(mb, mdx, mdy);
+        bool sent = usb_send_touch(panel, now, min_ms);
+        if (usb_ios()) sent &= usb_send_ios_cursor(pointer, cseq, mb, cx, cy, now);
+        usb_phone_watch(now, !sent);
     }
 }
 
@@ -678,8 +819,8 @@ void app_main(void)
     load_profile();
     load_hand();
     const bool ios = load_ios();
+    load_dummy();
     if (ios) {
-        load_dummy();
         mapper.slot_limit = 6;              // iOS 觸控板 7 指，最後一格留給墊底手指（usb.c）
         // 接力交接拉長：iOS 新指的按下晚到，舊指太早放開時遊戲會短暫沒有視角手指，轉動一頓一頓（2026-12-09 實測黏手）
         mapper.relay_min = 20;

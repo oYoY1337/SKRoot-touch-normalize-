@@ -8,6 +8,17 @@
 
 ## 改版内容
 
+### 0. 已同步上游新版（origin/main `f38996a`，2026-12-19）
+
+2026-12-20 合并了原作者 2026-12-17 ~ 2026-12-19 的 9 个提交，冲突按「上游新算法 + 本改版 stealth 补丁」解决：
+
+- **拟真 360° 轮盘**：不规则曲线（弹弓弧／贝塞尔／S 摆线／涡旋／混合随机）、动态变速、持续斜跑角度游走、延迟抬手（`hold_ms`）；轮盘分档 `JOY_CLASSIC / JOY_CRISP / JOY_NATURAL / JOY_DEEP`，默认 `JOY_NATURAL`
+- 按下方向键后卡屏与转视角不动的修复：柔性椭圆安全包络墙、iOS 单键双指接力、三指防卡视角默认关闭（保留垫底键）
+- 手机连接自动恢复（`phone_link.h`）：开机先干净断开再接，长时间没连上或触控送不出去时自动重接；网页显示手机实际收到的触控报告数
+- S3-A 键鼠识别修复（左 Ctrl 锁死、非 Boot 键鼠、随机 ID 撞驱动）；Windows 1.3.5 烧录一律从 0x0 写完整固件；Safari 图标请求返回 204 等
+- 固件版本号 `FW_BUILD = 2026122001`（合入 stealth 改版后的版本；上游原版为 2026121910）
+- 原版新增的网页文案与界面已同步做繁体→简体转换（`CHY.html`、`hand.js`、`profile.js`）
+
 ### 1. USB HID 外接触摸屏 stealth 模式
 
 默认 `STEALTH_MODE=1`，定义在 `touch-side/main/stealth.h`。
@@ -30,16 +41,12 @@
   - 扫描节拍默认 8ms（可在 4–16ms 范围内变化），约 ±1ms 抖动，约 1/64 概率跳一拍；有手指时每拍都发报告（包括无变化的重复报告）；
 - 映射算法随机源使用硬件随机数（xoshiro128** + `esp_fill_random`）。
 
-### 2. 落点与轨迹随机化
+### 2. 落点与随机源
 
-- `common/mapper/mapper.c`：
-  - 圆形落点偏移改为二维高斯采样（σ ≈ 0.42R）；
-  - 每次按下随机 reach 0.90–1.00；
-  - 有 hand 轨迹模型时，以 `hand_segment` / `hand_at` 的真实轨迹为底座，再叠加摇杆角度/半径抖动；
-- `common/mapper/joystick_motion.c`（移植并改为纯 C）：
-  - 默认参数：运动角度抖动 ±12°、半径抖动 ±5%；到位后保持角度抖动 6°、半径抖动 3%；
-  - 间隔 20–50ms、转向耗时 50–90ms、到位后抖动间隔 20–50ms、过渡 24–72ms；
-  - 内部使用 xorshift32，叠加约 ±0.25% 半径的微颤。
+- 映射层随机源（`ESP_PLATFORM` 下）换成硬件真随机数：`esp_fill_random` 播种的 xoshiro128**（`mapper_seed()`）；电脑端测试仍沿用原来的 LCG，结果可复现；
+- 圆形落点偏移改为二维高斯采样（σ ≈ 0.42R，截断在 0.98R 内），落点聚在中心而不是把圆盘铺满；
+- 随机时间改用两次均匀取样的平均（三角分布），均值附近的时长更常见；
+- 摇杆轨迹使用上游新版的「拟真 360° 轮盘」模型（见第 0 节）。旧版叠加的 JoystickMotion 移植（`joystick_motion.c/h`）已被上游新模型取代，本次合并将其移除；USB 描述符、报告节拍、压力/宽高随机、硬件随机数等 stealth 改动全部保留。
 
 ### 3. 板载网页
 
@@ -85,7 +92,7 @@ idf.py -C touch-side build
 ## 目录
 
 - `touch-side/`：S3-B 固件（stealth 模式、HID 描述符与报告、热点网页）；
-- `common/mapper/`：映射算法、`hand` 手型轨迹、`joystick_motion` 摇杆轨迹；
+- `common/mapper/`：映射算法、`hand` 手型轨迹；
 - `input-side/`、`android-app/`、`windows-app/`、`tools/`、`tests/`、`touch-test/`：原工程保留代码，本改版不依赖 S3-A 和 Android APP；
 - `LICENSE`：GPL-3.0。
 
