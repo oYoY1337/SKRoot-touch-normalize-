@@ -31,3 +31,11 @@ ANDROID_SDK=/c/Android/Sdk ./build.sh
 4. 光标隐藏/3 秒没轮询/拔线 → 箭头自动消失。
 
 > 注意：本 App 只做「画光标」。官方 APP（`com.hyc.computer`）的键位编辑/检测/官方悬浮箭头需要 USB 厂商接口，`STEALTH_APP_BRIDGE=1` 才可用；用本通道时把 `STEALTH_APP_BRIDGE` 留 0（2026122005 默认）。
+
+## 已编译产物（2026-12-20）
+
+- dist/hid-cursor.apk — 16,588 字节，com.diy.hidcursor v1.0（versionCode 1，minSdk 26，targetSdk 34），SHA-256 D7326C73E7AD305FDDC3E2AFBB5A2198937483101633242829496DD86C17AF9F
+- 签名：debug keystore，APK Signature Scheme **v2**（ApkVerifier: verified=true）；
+esources.arsc 保持 STORED + 4 字节对齐
+- 构建方式：本机没有 Android SDK，用 **JDK 17**（Tsinghua Adoptium zip）+ **robolectric android-all:14-robolectric-10818077** 当 ndroid.jar（内含类与 resources.arsc）+ **aapt2 8.7.3-12006047**（windows jar，Aliyun Google Maven）+ **r8 8.7.18** 的 D8 + **apksig 8.0.2** 的 ApkSigner（signer/Sign.java）。脚本：uild-offline.ps1；有完整 SDK 时仍可用 uild.sh。
+- 安装：db install -r android-cursor-app/dist/hid-cursor.apk
