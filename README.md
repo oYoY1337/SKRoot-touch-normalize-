@@ -2,7 +2,7 @@
 
 > 基于 `esp32-keymapper` 的改版，仅供自有设备与授权测试研究使用。
 
-本项目的目标：让键鼠通过 ESP32-S3（S3-B 开发板）变成手机上的 USB HID 触摸屏，同时外接触摸屏的设备身份、报告描述符、上报节拍和落点轨迹都尽量接近手机内置触摸屏。
+本项目的目标：让键鼠通过 ESP32-S3（S3-B 开发板）变成手机上的 USB HID 触摸屏，同时外接触摸屏的设备身份、报告描述符、上报节拍、落点轨迹和触控板侧内核身份都尽量接近手机内置触摸屏。配套的 `skroot-touch-normalize/` 是一个 SKRoot Pro 内核模块。
 
 本改版主要按 **S3-B 单板 + Windows `keymapper-pc`（经 USB 串口 COM 口发送键鼠帧）** 使用；原始工程里的 S3-A 双板、Android APP 源码仍然保留，但 `STEALTH_MODE=1` 时 USB 厂商接口不再暴露，手机 APP 无法连接，键位请通过板载网页修改。
 
@@ -54,6 +54,22 @@
 - 键位配置与手型编辑都在网页内完成，不再依赖手机 APP；
 - `web.c` 增加 `/` 到 `get_html` 的显式路由，并保留 `/CHY.html`、`/api/info` 等路由。
 
+### 4. SKRoot touch-normalize 模块
+
+源码和说明见 [`skroot-touch-normalize/`](skroot-touch-normalize/README.md)。
+
+- 通过 BTF 解析 `struct input_dev` 偏移，遍历 `input_dev_list`；
+- 找到内置 `touchpanel` 和外接 `222a:0001` 触摸屏；
+- 复制内置屏的 `id`、`name/phys/uniq` 及 `propbit/evbit/keybit/mscbit` 位图（不复制 `absbit/absinfo`）；
+- v1.3.0 增加 `input_register_device` 前置钩子，热插拔时在注册前就修改；
+- 现有实测（v1.2.0）：外接屏 `Classes: KEYBOARD | TOUCH | TOUCH_MT`、`Sources: KEYBOARD | TOUCHSCREEN`、`IsExternal:false`、`UniqueId` 空、`KeyLayoutFile: Generic.kl`，与内置 `touchpanel` 一致。
+
+版本下载见仓库 Releases：
+
+- [module_touch_normalize-v1.2.1.zip](https://github.com/oYoY1337/SKRoot-touch-normalize-/releases/download/v1.2.1/module_touch_normalize-v1.2.1.zip)（实测稳定版）
+- [module_touch_normalize-v1.3.0.zip](https://github.com/oYoY1337/SKRoot-touch-normalize-/releases/download/v1.3.0/module_touch_normalize-v1.3.0.zip)（预发布：新增 `input_register_device` 前置钩子，尚未实机验证）
+- 仓库内副本：`skroot-touch-normalize/dist/module_touch_normalize-v1.2.0.zip`、`module_touch_normalize-v1.2.1.zip`
+
 ## 使用流程
 
 ### 硬件接线
@@ -89,14 +105,32 @@ idf.py -C touch-side build
 > 手机若同时开着移动数据、VPN 或私人 DNS，网页可能加载失败（ECONNRESET）。
 > 单板方案里网页显示「找不到 S3-A」是正常现象；在电脑上打开 `keymapper-pc` 并点击接管后，状态才会变成「映射中」。
 
+### 在手机上启用 stealth 身份归一化
+
+1. 手机安装 SKRoot Pro，并确认「开机失败保护」已开启；
+2. 从 Releases 下载 `module_touch_normalize-v1.2.1.zip` 或 v1.2.0（见第 4 节）；
+3. SKRoot Pro 管理器导入 ZIP、安装模块；
+4. **保持 S3-B 插在手机上**，重启手机；
+5. 开机后可用以下命令检查外接屏是否已被归一化：
+
+```sh
+adb shell dumpsys input
+```
+
+日志（模块调试时）在 `/data/local/tmp/touch_normalize.log`；确认成功后建议删除日志和手机里的 ZIP，并关闭无线调试。
+
 ## 目录
 
 - `touch-side/`：S3-B 固件（stealth 模式、HID 描述符与报告、热点网页）；
 - `common/mapper/`：映射算法、`hand` 手型轨迹；
+- `skroot-touch-normalize/`：配套的 SKRoot Pro 内核模块源码、说明与 dist 模块包；
 - `input-side/`、`android-app/`、`windows-app/`、`tools/`、`tests/`、`touch-test/`：原工程保留代码，本改版不依赖 S3-A 和 Android APP；
 - `LICENSE`：GPL-3.0。
 
 ## 已知限制
 
+- 内核模块只改 `input_dev` 身份；`InputManager.getInputDeviceIds()` 仍会返回两个触摸设备，`UsbManager` 仍能看到该 USB 设备，`SysfsRootPath` 仍指向 USB；
+- `Descriptor` 和 `ABS=` 位图仍可能与内置屏不同；
+- v1.3.0 的前置钩子尚未在手机上实机验证；
 - 本固件只做 USB 描述符、报告节拍与轨迹层面的伪装，无法改变 Android 对 USB 外接设备的枚举结果；
-- 不能保证绕过任何反作弊检测；请先在小号/测试设备上验证。
+- 不能保证绕过任何反作弊检测；请先在小号/测试设备上验证，并准备「开机失败保护」或卸载模块回退。
