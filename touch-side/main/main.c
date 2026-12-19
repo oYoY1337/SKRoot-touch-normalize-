@@ -833,7 +833,18 @@ void app_main(void)
         mapper.cursor_system = true;        // 遊戲游標用 AssistiveTouch 的系統指標（iPhone 上沒有 APP 畫游標）
     }
 #if STEALTH_MODE
-    if (!ios) mapper.slot_limit = STEALTH_CONTACTS;   // 隱蔽模式報告只裝得下 5 指（usb.c）
+    if (!ios) {
+        mapper.slot_limit = STEALTH_CONTACTS;         // 隱蔽模式報告只裝得下 5 指（usb.c）
+        // 隱蔽模式 Android 用單指視角（LOOK_SINGLE），不用上游新版預設的雙指接力（LOOK_RELAY）。
+        // 接力時「輪盤指 + 兩根視角指」會同時在場湊成 3 指；按 Shift 疾跑把輪盤指快速推到奔跑鈕時
+        // 位移超過 24 px touchSlop，Android 的三指手勢會攔截並下發 ACTION_CANCEL → 遊戲卡屏。
+        // 實測（host 模擬 screen 2400×1080、joy_r=.14）：雙指接力在按 Shift 後 10~30 ms 內有 11 ms 的
+        // 三指重疊視窗，期間輪盤指移動約 30 px；改單指後全程最多 2 指（輪盤+視角），不進三指手勢偵測。
+        if (profile.look_mode == LOOK_RELAY) {
+            ESP_LOGW(TAG, "STEALTH：視角雙指接力改為單指（避免疾跑時三指手勢卡屏；要接力請用非隱蔽固件）");
+            profile.look_mode = LOOK_SINGLE;
+        }
+    }
 #endif
     usb_init(ios, app_usb_options());
     if (usb_fresh_serial()) ESP_LOGI(TAG, "USB 序號每次插電更換，這次是 %s（重啟原因 %d）", usb_fresh_serial(), esp_reset_reason());
