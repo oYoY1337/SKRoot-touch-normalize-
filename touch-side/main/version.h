@@ -4,7 +4,7 @@
 #pragma once
 // 這份固件至少要哪一版 APP（versionCode）才認得，比它舊的 APP 會找不到板子。不寫進固件，只給 app_release.py 用。0 = 都可以
 #define FW_APP_MIN 47      // 2.9.6：認得輪換的 USB 編號
-#define FW_BUILD 2026122003   // stealth 2026122002 + 恢复手机 APP 通道/游戏光标（STEALTH_APP_BRIDGE=1）
+#define FW_BUILD 2026122004   // 2026122003 + 触点编号冷却/动作间隔 + #KMTRACE 触点 trace
 #define FW_STR_(x) #x
 #define FW_STR(x) FW_STR_(x)
 #define FW_TAG "KMFW=" FW_STR(FW_BUILD)

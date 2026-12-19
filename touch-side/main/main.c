@@ -25,6 +25,7 @@
 #include "usbid.h"
 #include "web.h"
 #include "stealth.h"
+#include "stealth_trace.h"
 
 static const char *TAG = "touch";
 
@@ -429,6 +430,8 @@ static void cmd_feed(cmd_rx_t *c, uint8_t b)
         } else if (!strncmp(c->buf, "#KMLOOK ", 8)) {
             int v = atoi(c->buf + 8);
             if (v >= 1 && v <= 100) { look_test_start = now_ms(); look_test_v = v; printf("#KMLOOK 開始，每 ms %d 點\n", v); }
+        } else if (!strncmp(c->buf, "#KMTRACE", 8)) {
+            stealth_trace_cmd(c->buf);
         }
         c->len = 0;
         return;

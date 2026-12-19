@@ -54,3 +54,14 @@
 #ifndef STEALTH_APP_BRIDGE
 #define STEALTH_APP_BRIDGE 1
 #endif
+
+// 觸點治理（移植自 Misaka-Ahoge TouchHid.h 的 ReuseMs / ActionGapMs / CameraGapMs）
+#ifndef STEALTH_CID_REUSE_MS
+#define STEALTH_CID_REUSE_MS 50            // Contact ID 抬手送出後鎖 50 ms 才可再用
+#endif
+#ifndef STEALTH_ACTION_GAP_MS
+#define STEALTH_ACTION_GAP_MS 5            // 抬手與另一根新按下之間至少隔 5 ms
+#endif
+#ifndef STEALTH_CAMERA_GAP_MS
+#define STEALTH_CAMERA_GAP_MS 15           // 按鍵類抬起後，新視角按下至少等 15 ms
+#endif

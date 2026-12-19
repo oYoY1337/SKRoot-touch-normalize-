@@ -18,6 +18,7 @@
 - S3-A 键鼠识别修复（左 Ctrl 锁死、非 Boot 键鼠、随机 ID 撞驱动）；Windows 1.3.5 烧录一律从 0x0 写完整固件；Safari 图标请求返回 204 等
 - 固件版本号 `FW_BUILD = 2026122002`（合入 stealth 改版后的版本；上游原版为 2026121910）
 - 2026122003：新增 `STEALTH_APP_BRIDGE`（默认 1）——恢复厂商接口 + `app_task` 后官方 APP 可连，**游戏光标加回来了**（APP 悬浮箭头 / 呼出键 / 光标灵敏度照旧）；代价是描述符多一个 0xFF 厂商接口，不再是纯触摸屏
+- 2026122004：移植 Misaka-Ahoge `TouchHid.h` 的触点治理（Contact ID 冷却 50 ms、抬手↔新按下 ≥5 ms、按键抬起→新视角按下 ≥15 ms）+ 小 ring-buffer 触点 trace（`#KMTRACE ON/OFF/CLEAR/DUMP`，`tools/km_trace.ps1`）
 - **2026122002 修疾跑卡屏**：`STEALTH_MODE` 的 Android 模式强制用单指视角（`LOOK_SINGLE`），不用上游新版默认的「双指接力」。接力时轮盘指 + 两根视角指同时在屏 = 3 指；按 Shift 疾跑把轮盘指快速推到奔跑钮时位移超过 24 px touchSlop，Android 三指手势会拦截并下发 ACTION_CANCEL → 卡屏（host 模拟：双指接力按 Shift 后 10~30 ms 出现 11 ms 三指重叠，期间轮盘指移动约 30 px；单指后全程 ≤2 指）
 - 原版新增的网页文案与界面已同步做繁体→简体转换（`CHY.html`、`hand.js`、`profile.js`）
 
@@ -71,6 +72,26 @@
 - [module_touch_normalize-v1.2.1.zip](https://github.com/oYoY1337/SKRoot-touch-normalize-/releases/download/v1.2.1/module_touch_normalize-v1.2.1.zip)（实测稳定版）
 - [module_touch_normalize-v1.3.0.zip](https://github.com/oYoY1337/SKRoot-touch-normalize-/releases/download/v1.3.0/module_touch_normalize-v1.3.0.zip)（预发布：新增 `input_register_device` 前置钩子，尚未实机验证）
 - 仓库内副本：`skroot-touch-normalize/dist/module_touch_normalize-v1.2.0.zip`、`module_touch_normalize-v1.2.1.zip`
+
+### 5. 触点治理与触点 trace（2026122004）
+
+**编号冷却 / 动作间隔**（`stealth.h` 可调）：思路取自 Misaka-Ahoge 的 `TouchHid.h`，实现在 `usb.c` 的 stealth 发送器里：
+
+- `STEALTH_CID_REUSE_MS = 50`：一个 Contact ID 的抬手报告真正送出后，50 ms 内不再分配给任何新手指（原来随机 0–15，抬手后下一拍可能又抽到同一个号）；
+- `STEALTH_ACTION_GAP_MS = 5`：同一次扫描里既有抬手又有新按下时，这一拍只送抬手，新按下顺延一拍（≥1 个扫描周期 7–16 ms ≥5 ms）；
+- `STEALTH_CAMERA_GAP_MS = 15`：按键槽（槽 ≥2，按键/点击类）的抬起送出后 15 ms 内，不让新视角指（槽 1）按下；
+- 没有号可用（16 个都在冷却）时该指这一拍先不按、下一拍再试；按下还没送出就放开的手指会收回编号（没上过屏的号不进冷却）。
+
+**触点 trace**：`stealth_trace.c` 里一个 `STEALTH_TRACE_N = 256` 条的环形缓冲（约 2 秒 @125 Hz），只记「真正发出去的」HID 报告：`ms seq 触点数 marks` + 每指 `id,flags,x,y`。`marks`：bit0=这一拍有抬手、bit1=有新按下、bit2=有按下被延后（动作间隔/视角等待/编号冷却）。默认关，串口命令（2,000,000 8N1，keymapper-pc 会独占 COM3，先关掉它）：
+
+```
+#KMTRACE ON      开始记录（清空旧记录）
+#KMTRACE OFF     停止记录
+#KMTRACE CLEAR   清空
+#KMTRACE DUMP    打印  #KMT ms seq n marks | id,flags,x,y ...
+```
+
+或者用现成脚本：`powershell -ExecutionPolicy Bypass -File tools\km_trace.ps1 -Port COM3 -Action ON`，复现问题后 `-Action DUMP -OutFile trace.txt`。
 
 ## 使用流程
 

@@ -6,6 +6,7 @@
 #include "usbid.h"
 #include "usb_pairs.h"
 #include "stealth.h"
+#include "stealth_trace.h"
 #include "phone_link.h"
 #include "bootloader_random.h"
 #include "esp_attr.h"
@@ -640,18 +641,24 @@ static bool usb_send_touch_legacy(const touch_t t[MAPPER_SLOTS], uint32_t now, u
 #endif
 
 #if STEALTH_MODE
-// ---- 隱蔽模式：固定掃描節拍輸出 ----------------------------------------------
-// 真觸摸屏的控制器每個掃描週期輸出一幀，內容沒變也輸出；這裡把「事件驅動」改成
-// 「節拍驅動」：到拍才採樣當前狀態並送出，按下/抬起也只會落在拍上。
-static uint8_t stealth_alloc_cid(const uint8_t cid[MAPPER_SLOTS], const bool live[MAPPER_SLOTS])
+// ---- 隱蔽模式：固定掃描節拍輸出 + 編號冷卻 / 動作間隔（思路移植自 Misaka-Ahoge TouchHid.h） ----
+// 1) 編號冷卻：一個 Contact ID 的抬手報告真正送出後，STEALTH_CID_REUSE_MS 內不再分配（原版 50ms）。
+// 2) 動作間隔：同一次掃描若同時有抬手和新按下，只先送抬手，新按下順延一拍（≥1 個掃描週期 ≥5ms）。
+// 3) 視角等待：按鍵槽（>=2）的抬起送出後 STEALTH_CAMERA_GAP_MS 內，不讓新視角指（槽 1）按下。
+static int stealth_alloc_cid(const uint8_t cid[], const bool live[], const uint32_t cool_until[], uint32_t now)
 {
     uint16_t used = 0;
     for (int i = 0; i < MAPPER_SLOTS; i++)
         if (live[i]) used |= (uint16_t)(1u << (cid[i] & 15));
-    for (;;) {
+    // 先隨機試：挑一個「不在用、且冷卻已過」的號
+    for (int k = 0; k < 16; k++) {
         uint8_t c = (uint8_t)(esp_random() & 15u);
-        if (!(used & (uint16_t)(1u << c))) return c;
+        if (!(used & (1u << c)) && (int32_t)(now - cool_until[c]) >= 0) return c;
     }
+    // 隨機沒撞到 → 線性掃一遍
+    for (uint8_t c = 0; c < 16; c++)
+        if (!(used & (1u << c)) && (int32_t)(now - cool_until[c]) >= 0) return c;
+    return -1;                                   // 16 個號都在冷卻：這一拍先不按，下一拍再試
 }
 
 bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
@@ -659,18 +666,22 @@ bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
     if (ios) return send_pad(t, now, min_ms);
     static bool reported[MAPPER_SLOTS], live[MAPPER_SLOTS];
     static uint8_t cid[MAPPER_SLOTS];
-    static uint32_t scan_next, prev_sent_ms;
+    static uint32_t cid_cool[16];              // 某個號在 now 之前不許再用（抬手送出後冷卻）
+    static uint32_t scan_next, prev_sent_ms, last_key_lift_ms, last_boundary_ms;
     static bool running;
+    static uint16_t seq;
     static uint8_t pressure[MAPPER_SLOTS], contact_w[MAPPER_SLOTS], contact_h[MAPPER_SLOTS];
 
     if (!linked()) {                      // 重新插線後手機端沒有任何觸點（linked() 含自己斷開後的冷卻期）
         memset(reported, 0, sizeof reported);
         memset(live, 0, sizeof live);
+        memset(cid_cool, 0, sizeof cid_cool);
         memset(pressure, 0, sizeof pressure);
         memset(contact_w, 0, sizeof contact_w);
         memset(contact_h, 0, sizeof contact_h);
         running = false;
-        prev_sent_ms = 0;
+        prev_sent_ms = last_key_lift_ms = last_boundary_ms = 0;
+        seq = 0;
         return true;
     }
 
@@ -686,15 +697,33 @@ bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
     if (step < 1) step = 1;
     scan_next = now + (uint32_t)step;
 
+    // 已經預留編號但「按下」還沒真正送出、手指就放開了 → 收回編號（號沒上過屏，不用冷卻）
+    for (int i = 0; i < MAPPER_SLOTS; i++)
+        if (live[i] && !reported[i] && !t[i].down) live[i] = false;
+
     touch_report_t r;
     memset(&r, 0, sizeof r);
-    bool any = false, was = false;
+    int picked[STEALTH_CONTACTS];
+    bool any = false, was = false, any_release = false, any_press = false, deferred = false;
+    for (int i = 0; i < MAPPER_SLOTS; i++) {
+        was |= reported[i];
+        if (reported[i] && !t[i].down) any_release = true;
+    }
     for (int i = 0; i < MAPPER_SLOTS; i++) {
         bool down = t[i].down;
-        was |= reported[i];
-        // 新按下的手指：從 0..15 的空號裡隨機取一個 Contact ID（不再固定等於槽位號）
-        if (down && !reported[i] && !live[i]) { cid[i] = stealth_alloc_cid(cid, live); live[i] = true; }
-        if (!down && !reported[i]) continue;
+        if (!down && !reported[i]) continue;              // 沒按、之前也沒報過：跳過
+        bool is_new = down && !reported[i];
+        if (is_new) {
+            if (any_release) { deferred = true; continue; }  // 這一拍先送抬手，新按下順延一拍（動作間隔）
+            if (last_boundary_ms && (int32_t)(now - last_boundary_ms) < STEALTH_ACTION_GAP_MS) { deferred = true; continue; }
+            if (i == 1 && last_key_lift_ms && (int32_t)(now - last_key_lift_ms) < STEALTH_CAMERA_GAP_MS) { deferred = true; continue; }
+            if (!live[i]) {                              // 新按下的手指：從 0..15 挑一個不在用、冷卻已過的 Contact ID
+                int c = stealth_alloc_cid(cid, live, cid_cool, now);
+                if (c < 0) { deferred = true; continue; }
+                cid[i] = (uint8_t)c;
+                live[i] = true;
+            }
+        }
         if (r.count >= STEALTH_CONTACTS) break;           // 報告只裝得下 5 指（slot_limit 會先擋住）
         r.c[r.count].flags = down ? 3u : 0u;              // bit0 Tip、bit1 In Range
         if (down) {
@@ -722,8 +751,10 @@ bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
         r.c[r.count].id = cid[i];
         r.c[r.count].x = coord(t[i].x);
         r.c[r.count].y = coord(t[i].y);
+        picked[r.count] = i;
         r.count++;
         any |= down;
+        if (is_new) any_press = true;
     }
     if (!any && !was) return true;                        // 沒有指、剛剛也沒指：這一拍不送
     r.scan_time = (uint16_t)(esp_timer_get_time() / 100);  // 100 µs 單位，和移植來源一致
@@ -733,10 +764,26 @@ bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
     }
     if (was && prev_sent_ms && now - prev_sent_ms > stat_gap) stat_gap = now - prev_sent_ms;
     prev_sent_ms = now;
-    for (int i = 0; i < MAPPER_SLOTS; i++) {
+    for (int k = 0; k < r.count; k++) {
+        int i = picked[k];
         if (t[i].down && !reported[i]) stat_downs++;
+        if (reported[i] && !t[i].down) {                  // 這根手指的抬手已送出 → 編號進冷卻
+            cid_cool[cid[i] & 15] = now + STEALTH_CID_REUSE_MS;
+            live[i] = false;
+            if (i >= 2) last_key_lift_ms = now;            // 按鍵類抬起 → 新視角按下要再等 15 ms
+        }
         reported[i] = t[i].down;
-        if (!t[i].down) live[i] = false;                  // 抬起已送出，釋放 ID
+    }
+    if (any_release || any_press) last_boundary_ms = now;
+    uint16_t sq = ++seq;
+    if (stealth_trace_on()) {                             // ② 小 ring-buffer 觸點 trace（#KMTRACE ON 才寫）
+        stealth_trace_contact_t tc[STEALTH_CONTACTS];
+        for (int k = 0; k < r.count; k++) {
+            tc[k].id = r.c[k].id; tc[k].flags = r.c[k].flags;
+            tc[k].x = r.c[k].x; tc[k].y = r.c[k].y;
+        }
+        uint8_t marks = (uint8_t)((any_release ? 1 : 0) | (any_press ? 2 : 0) | (deferred ? 4 : 0));
+        stealth_trace_record(now, sq, r.count, tc, marks);
     }
     return true;
 }
