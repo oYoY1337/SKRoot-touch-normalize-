@@ -47,12 +47,18 @@
 #define STEALTH_CONTACTS 5                 // 每份报告最多 5 指（5×9 byte + scan time + count = 48 byte）
 #endif
 
-// 手机 APP 通道 / 游戏光标：
+// 手机 APP 通道：
 //   0 = 纯触摸屏人格：只暴露 1 个 HID 接口，无 0xFF 厂商接口、不应答私有控制请求、不启动 APP 任务。
-//   1 = 在 stealth 基础上把厂商接口 + app_task 加回来：官方 APP 可连接，游戏光标（悬浮箭头）、
-//       APP 键位编辑/检测可用；代价是描述符多一个厂商接口，不再像纯触摸屏。
+//   1 = 在 stealth 基础上把厂商接口 + app_task 加回来：官方 APP 可连接（键位编辑/检测/官方悬浮光标）；
+//       代价是描述符多一个厂商接口，不再像纯触摸屏。
+// 2026122005 起默认 0：光标改走 STEALTH_HID_CURSOR 的隐藏 Feature Report 通道，不需要厂商接口。
 #ifndef STEALTH_APP_BRIDGE
-#define STEALTH_APP_BRIDGE 1
+#define STEALTH_APP_BRIDGE 0
+#endif
+// 光标通道（隐藏 Feature Report，ID 0x20）：不改描述符、不加接口，只扩大 GET_REPORT 的应答；
+// 配套 App：android-cursor-app/（轮询该 Feature Report 画悬浮箭头）。
+#ifndef STEALTH_HID_CURSOR
+#define STEALTH_HID_CURSOR 1
 #endif
 
 // 觸點治理（移植自 Misaka-Ahoge TouchHid.h 的 ReuseMs / ActionGapMs / CameraGapMs）

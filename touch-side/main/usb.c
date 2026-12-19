@@ -28,6 +28,7 @@
 
 #define RID_TOUCH    1
 #define RID_MAXCOUNT 2
+#define RID_CURSOR  0x20    // 隱藏 Feature Report：光標通道（不寫進描述符，只應答 GET_REPORT）
 #define KEEPALIVE_MS 20
 
 // Android 模式只報觸控螢幕和 APP 通道。以前還報了鼠標、鍵盤，但早就不送資料，
@@ -212,6 +213,22 @@ uint16_t tud_hid_get_report_cb(uint8_t itf, uint8_t id, hid_report_type_t type, 
 #endif
         return 1;
     }
+#if STEALTH_HID_CURSOR
+    // 隱藏的光標 Feature Report（ID 0x20）：不寫進 HID 描述符、不增加任何接口／端點，
+    // 只應答主機的 GET_REPORT(Feature)。光標 App 輪詢它拿游標狀態；每次讀取同時算「光標服務在線」心跳。
+    // [0] flags（bit0 顯示、bit1 按下） [1..2] x 小端 [3..4] y 小端 [5] seq [6] 0xC5 [7] 版本 1
+    if (!ios && itf == ITF_TOUCH && type == HID_REPORT_TYPE_FEATURE && id == RID_CURSOR && len >= 8) {
+        uint8_t st[5];
+        app_cursor_state(st);
+        for (int i = 0; i < 5; i++) buf[i] = st[i];
+        static uint8_t cursor_seq;
+        buf[5] = cursor_seq++;
+        buf[6] = 0xC5;
+        buf[7] = 1;
+        app_cursor_enable(true);      // 心跳：3 秒沒有輪詢就自動失效（cursor_requested && heard < 3000）
+        return 8;
+    }
+#endif
     return 0;
 }
 void tud_hid_set_report_cb(uint8_t itf, uint8_t id, hid_report_type_t type, uint8_t const *buf, uint16_t len) {}

@@ -4,7 +4,7 @@
 
 本项目的目标：让键鼠通过 ESP32-S3（S3-B 开发板）变成手机上的 USB HID 触摸屏，同时外接触摸屏的设备身份、报告描述符、上报节拍、落点轨迹和触控板侧内核身份都尽量接近手机内置触摸屏。配套的 `skroot-touch-normalize/` 是一个 SKRoot Pro 内核模块。
 
-本改版主要按 **S3-B 单板 + Windows `keymapper-pc`（经 USB 串口 COM 口发送键鼠帧）** 使用；原始工程里的 S3-A 双板、Android APP 源码仍然保留。`STEALTH_MODE=1` 时默认 `STEALTH_APP_BRIDGE=1`：把 0xFF 厂商接口、`app_task` 和私有控制请求加回来，**手机 APP 可以照常连接（游戏光标悬浮箭头、键位编辑、检测都能用）**；想要最干净的纯触摸屏人格（无厂商接口）把 `stealth.h` 里的 `STEALTH_APP_BRIDGE` 改成 0。
+本改版主要按 **S3-B 单板 + Windows `keymapper-pc`（经 USB 串口 COM 口发送键鼠帧）** 使用；原始工程里的 S3-A 双板、Android APP 源码仍然保留。`STEALTH_MODE=1` 时默认 `STEALTH_APP_BRIDGE=0`：只有 1 个 HID 触摸屏接口、无 0xFF 厂商接口、不启动 `app_task`（最干净的纯触摸屏人格）。**光标改走隐藏 Feature Report 通道**（`STEALTH_HID_CURSOR`，Report ID 0x20，不写进描述符、不加接口）＋配套 App `android-cursor-app/`。需要官方 APP（键位编辑/官方悬浮光标/检测）时把 `stealth.h` 的 `STEALTH_APP_BRIDGE` 改 1。
 
 ## 改版内容
 
@@ -19,6 +19,7 @@
 - 固件版本号 `FW_BUILD = 2026122002`（合入 stealth 改版后的版本；上游原版为 2026121910）
 - 2026122003：新增 `STEALTH_APP_BRIDGE`（默认 1）——恢复厂商接口 + `app_task` 后官方 APP 可连，**游戏光标加回来了**（APP 悬浮箭头 / 呼出键 / 光标灵敏度照旧）；代价是描述符多一个 0xFF 厂商接口，不再是纯触摸屏
 - 2026122004：移植 Misaka-Ahoge `TouchHid.h` 的触点治理（Contact ID 冷却 50 ms、抬手↔新按下 ≥5 ms、按键抬起→新视角按下 ≥15 ms）+ 小 ring-buffer 触点 trace（`#KMTRACE ON/OFF/CLEAR/DUMP`，`tools/km_trace.ps1`）
+- 2026122005：新增**不暴露 vendor 接口的光标通道**——HID 隐藏 Feature Report（ID 0x20，只增加 GET_REPORT 应答，描述符/接口/端点不变）+ 配套 App `android-cursor-app/`；`STEALTH_APP_BRIDGE` 默认改回 0（纯单 HID 接口）。
 - **2026122002 修疾跑卡屏**：`STEALTH_MODE` 的 Android 模式强制用单指视角（`LOOK_SINGLE`），不用上游新版默认的「双指接力」。接力时轮盘指 + 两根视角指同时在屏 = 3 指；按 Shift 疾跑把轮盘指快速推到奔跑钮时位移超过 24 px touchSlop，Android 三指手势会拦截并下发 ACTION_CANCEL → 卡屏（host 模拟：双指接力按 Shift 后 10~30 ms 出现 11 ms 三指重叠，期间轮盘指移动约 30 px；单指后全程 ≤2 指）
 - 原版新增的网页文案与界面已同步做繁体→简体转换（`CHY.html`、`hand.js`、`profile.js`）
 
@@ -92,6 +93,14 @@
 ```
 
 或者用现成脚本：`powershell -ExecutionPolicy Bypass -File tools\km_trace.ps1 -Port COM3 -Action ON`，复现问题后 `-Action DUMP -OutFile trace.txt`。
+
+### 6. 不暴露 vendor 接口的光标通道（2026122005）
+
+- 设备仍是 **单接口 HID 触摸屏**，描述符、VID/PID、字符串一个字没改；没有了 0xFF 厂商接口和 `app_task`。
+- 板端 `tud_hid_get_report_cb` 额外应答一个**没写进描述符的 Feature Report（ID `0x20`）**：只响应主机 `GET_REPORT(Feature)` 控制请求（`bmRequestType 0xA1, bRequest 0x01, wValue 0x0300|0x20`），不新增接口/端点，枚举看不出区别。8 字节：`flags(bit0 显示, bit1 按下) | x lo | x hi | y lo | y hi | seq | 0xC5 | ver=1`（x/y 同官方 APP_CURSOR，0..65535）。
+- 每次读取同时作为「光标服务在线」的心跳（`app_cursor_enable(true)`）——3 秒不轮询，`cursor_enabled` 自动失效；呼出键/移动/点击逻辑与官方完全共用（`app_cursor_state`）。
+- 配套 App 在 [`android-cursor-app/`](android-cursor-app/README.md)：前台服务 + 悬浮窗箭头（不 claim 接口、不走 vendor bulk），每 ~16 ms 轮询一次。用 `android-cursor-app/build.sh` 编 APK（需 Android SDK 34 + JDK 17）。
+- 开关：`stealth.h` 的 `STEALTH_HID_CURSOR`（默认 1）；不想要这个 Feature Report 就设 0（那光标就没有了）。`STEALTH_APP_BRIDGE=1` 与它不冲突（届时官方 APP 与 HID 光标都能用，但描述符多厂商接口）。
 
 ## 使用流程
 
