@@ -31,7 +31,7 @@
 
 // Android 模式只報觸控螢幕和 APP 通道。以前還報了鼠標、鍵盤，但早就不送資料，
 // 有些遊戲偵測到鍵鼠會切換操作方式，所以 2026-12-15 拿掉
-#if STEALTH_MODE
+#if STEALTH_MODE && !STEALTH_APP_BRIDGE
 enum { ITF_TOUCH, ITF_COUNT };                 // 隱蔽模式：只有 HID 觸摸屏一個接口
 #else
 enum { ITF_TOUCH, ITF_APP, ITF_COUNT };
@@ -173,7 +173,7 @@ static char serial[USBID_LEN + 1];  // 晶片 MAC（12 位大寫十六進位）�
 static char product[USBID_NAME_LEN + 1];
 static const char *strings[] = {(const char[]){0x09, 0x04}, "CHY Lab", "Input Bridge", serial, "Config"};
 
-#if STEALTH_MODE
+#if STEALTH_MODE && !STEALTH_APP_BRIDGE
 // 隱蔽模式：單一 HID 接口，匯流排供電 + 遠端喚醒，100 mA（不再有 0xFF 廠商接口與 bulk 端點）
 #define CFG_LEN (TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN)
 static const uint8_t config_desc[] = {
@@ -221,7 +221,7 @@ static uint8_t board_info[USBID_INFO];
 // 換輸出模式的廠商請求（見 applink.h）。回覆完狀態階段才交給主迴圈，主機先收到成功再看到板子重新開機
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *req)
 {
-#if STEALTH_MODE
+#if STEALTH_MODE && !STEALTH_APP_BRIDGE
     (void)rhport; (void)stage; (void)req;
     return false;                               // 隱蔽模式：不回答私有控制請求（0x4E / 0x4D / 0x44）
 #endif

@@ -4,7 +4,7 @@
 
 本项目的目标：让键鼠通过 ESP32-S3（S3-B 开发板）变成手机上的 USB HID 触摸屏，同时外接触摸屏的设备身份、报告描述符、上报节拍、落点轨迹和触控板侧内核身份都尽量接近手机内置触摸屏。配套的 `skroot-touch-normalize/` 是一个 SKRoot Pro 内核模块。
 
-本改版主要按 **S3-B 单板 + Windows `keymapper-pc`（经 USB 串口 COM 口发送键鼠帧）** 使用；原始工程里的 S3-A 双板、Android APP 源码仍然保留，但 `STEALTH_MODE=1` 时 USB 厂商接口不再暴露，手机 APP 无法连接，键位请通过板载网页修改。
+本改版主要按 **S3-B 单板 + Windows `keymapper-pc`（经 USB 串口 COM 口发送键鼠帧）** 使用；原始工程里的 S3-A 双板、Android APP 源码仍然保留。`STEALTH_MODE=1` 时默认 `STEALTH_APP_BRIDGE=1`：把 0xFF 厂商接口、`app_task` 和私有控制请求加回来，**手机 APP 可以照常连接（游戏光标悬浮箭头、键位编辑、检测都能用）**；想要最干净的纯触摸屏人格（无厂商接口）把 `stealth.h` 里的 `STEALTH_APP_BRIDGE` 改成 0。
 
 ## 改版内容
 
@@ -17,6 +17,7 @@
 - 手机连接自动恢复（`phone_link.h`）：开机先干净断开再接，长时间没连上或触控送不出去时自动重接；网页显示手机实际收到的触控报告数
 - S3-A 键鼠识别修复（左 Ctrl 锁死、非 Boot 键鼠、随机 ID 撞驱动）；Windows 1.3.5 烧录一律从 0x0 写完整固件；Safari 图标请求返回 204 等
 - 固件版本号 `FW_BUILD = 2026122002`（合入 stealth 改版后的版本；上游原版为 2026121910）
+- 2026122003：新增 `STEALTH_APP_BRIDGE`（默认 1）——恢复厂商接口 + `app_task` 后官方 APP 可连，**游戏光标加回来了**（APP 悬浮箭头 / 呼出键 / 光标灵敏度照旧）；代价是描述符多一个 0xFF 厂商接口，不再是纯触摸屏
 - **2026122002 修疾跑卡屏**：`STEALTH_MODE` 的 Android 模式强制用单指视角（`LOOK_SINGLE`），不用上游新版默认的「双指接力」。接力时轮盘指 + 两根视角指同时在屏 = 3 指；按 Shift 疾跑把轮盘指快速推到奔跑钮时位移超过 24 px touchSlop，Android 三指手势会拦截并下发 ACTION_CANCEL → 卡屏（host 模拟：双指接力按 Shift 后 10~30 ms 出现 11 ms 三指重叠，期间轮盘指移动约 30 px；单指后全程 ≤2 指）
 - 原版新增的网页文案与界面已同步做繁体→简体转换（`CHY.html`、`hand.js`、`profile.js`）
 

@@ -46,3 +46,11 @@
 #ifndef STEALTH_CONTACTS
 #define STEALTH_CONTACTS 5                 // 每份报告最多 5 指（5×9 byte + scan time + count = 48 byte）
 #endif
+
+// 手机 APP 通道 / 游戏光标：
+//   0 = 纯触摸屏人格：只暴露 1 个 HID 接口，无 0xFF 厂商接口、不应答私有控制请求、不启动 APP 任务。
+//   1 = 在 stealth 基础上把厂商接口 + app_task 加回来：官方 APP 可连接，游戏光标（悬浮箭头）、
+//       APP 键位编辑/检测可用；代价是描述符多一个厂商接口，不再像纯触摸屏。
+#ifndef STEALTH_APP_BRIDGE
+#define STEALTH_APP_BRIDGE 1
+#endif

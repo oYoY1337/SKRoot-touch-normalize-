@@ -186,7 +186,7 @@ void applink_start(void)
 {
     key_events = xQueueCreate(32, 2);
     assert(key_events);
-#if STEALTH_MODE
+#if STEALTH_MODE && !STEALTH_APP_BRIDGE
     (void)app_task;                    // 隱蔽模式沒有 vendor 接口：不啟動 APP 通訊任務
 #else
     xTaskCreatePinnedToCore(app_task, "app", 4096, NULL, 4, NULL, 0);
