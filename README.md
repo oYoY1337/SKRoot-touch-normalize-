@@ -97,7 +97,7 @@
 ### 6. 不暴露 vendor 接口的光标通道（2026122005）
 
 - 设备仍是 **单接口 HID 触摸屏**，描述符、VID/PID、字符串一个字没改；没有了 0xFF 厂商接口和 `app_task`。
-- 板端 `tud_hid_get_report_cb` 额外应答一个**没写进描述符的 Feature Report（ID `0x20`）**：只响应主机 `GET_REPORT(Feature)` 控制请求（`bmRequestType 0xA1, bRequest 0x01, wValue 0x0300|0x20`），不新增接口/端点，枚举看不出区别。8 字节：`flags(bit0 显示, bit1 按下) | x lo | x hi | y lo | y hi | seq | 0xC5 | ver=1`（x/y 同官方 APP_CURSOR，0..65535）。
+- 板端 `tud_hid_get_report_cb` 额外应答一个**没写进描述符的 Feature Report（ID `0x20`）**：只响应主机 `GET_REPORT(Feature)` 控制请求（`bmRequestType 0xA1, bRequest 0x01, wValue 0x0300|0x20`），不新增接口/端点，枚举看不出区别。回调缓冲 8 字节：`flags(bit0 显示, bit1 按下) | x lo | x hi | y lo | y hi | seq | 0xC5 | ver=1`（x/y 同官方 APP_CURSOR，0..65535）。**注意 HID 规定 Report ID≠0 的回应开头自动带 1 字节 Report ID（0x20，TinyUSB 补）→ 主机看到的是 9 字节，`wLength` 要 ≥9**；App 1.1 起按 9 字节解析。
 - 每次读取同时作为「光标服务在线」的心跳（`app_cursor_enable(true)`）——3 秒不轮询，`cursor_enabled` 自动失效；呼出键/移动/点击逻辑与官方完全共用（`app_cursor_state`）。
 - 配套 App 在 [`android-cursor-app/`](android-cursor-app/README.md)：前台服务 + 悬浮窗箭头（不 claim 接口、不走 vendor bulk），每 ~16 ms 轮询一次。用 `android-cursor-app/build.sh` 编 APK（需 Android SDK 34 + JDK 17）。
 - 开关：`stealth.h` 的 `STEALTH_HID_CURSOR`（默认 1）；不想要这个 Feature Report 就设 0（那光标就没有了）。`STEALTH_APP_BRIDGE=1` 与它不冲突（届时官方 APP 与 HID 光标都能用，但描述符多厂商接口）。

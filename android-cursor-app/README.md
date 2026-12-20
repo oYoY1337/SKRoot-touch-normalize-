@@ -5,9 +5,8 @@
 ## 原理
 
 - 板子只有 **1 个 HID 接口（触摸屏）**，描述符、字符串、端点、VID/PID 都和纯 stealth 完全一样，没有 0xFF 厂商接口。
-- 板端在 `tud_hid_get_report_cb` 里额外应答一个 **不写进描述符的隐藏 Feature Report（Report ID `0x20`）**——只响应主机的 `GET_REPORT(Feature)` 控制请求，不增加接口/端点，枚举结果看不出差别：
-  `[0] flags(bit0 显示, bit1 按下) [1..2] x 小端 [3..4] y 小端 [5] seq [6] 0xC5 [7] ver=1`
-- 本 App 用 `UsbDeviceConnection.controlTransfer(0xA1, 0x01, 0x0300|0x20, 0, buf, 8, 100)` 每 ~16 ms 轮询一次（**不 claim 接口、不碰 vendor bulk**，内核 hid 驱动仍照常管触摸屏）。这次读取同时当作板端 `cursor_requested` 的心跳——板子 3 秒收不到轮询会自动把 `cursor_enabled` 关掉。
+- 板端在 `tud_hid_get_report_cb` 里额外应答一个 **不写进描述符的隐藏 Feature Report（Report ID `0x20`）**——只响应主机的 `GET_REPORT(Feature)` 控制请求，不增加接口/端点，枚举结果看不出差别。回调缓冲 8 字节：`[0] flags(bit0 显示, bit1 按下) [1..2] x 小端 [3..4] y 小端 [5] seq [6] 0xC5 [7] ver=1`；**主机收到的回应最前面还有 1 字节 Report ID 0x20（TinyUSB 自动补），共 9 字节**。
+- 本 App 用 `UsbDeviceConnection.controlTransfer(0xA1, 0x01, 0x0300|0x20, 0, buf, 9, 100)` 每 ~16 ms 轮询一次（**不 claim 接口、不碰 vendor bulk**，内核 hid 驱动仍照常管触摸屏）：`buf[0]==0x20`，`flags=buf[1]`，x=buf[2..3]，y=buf[4..5]，`buf[7]==0xC5`，`buf[8]==1`。这次读取同时当作板端 `cursor_requested` 的心跳——板子 3 秒收不到轮询会自动把 `cursor_enabled` 关掉。
 - 拿到 `flags/x/y` 后在本 App 的前台服务里用 `TYPE_APPLICATION_OVERLAY` 全屏透明层画箭头（`FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE`，alpha 0.75，Android 12+ 触控可穿透）。光标的位置/按下状态和触控输出还是板端说了算，本 App 只负责画。
 
 ## 编译
@@ -32,10 +31,10 @@ ANDROID_SDK=/c/Android/Sdk ./build.sh
 
 > 注意：本 App 只做「画光标」。官方 APP（`com.hyc.computer`）的键位编辑/检测/官方悬浮箭头需要 USB 厂商接口，`STEALTH_APP_BRIDGE=1` 才可用；用本通道时把 `STEALTH_APP_BRIDGE` 留 0（2026122005 默认）。
 
-## 已编译产物（2026-12-20）
+## 已编译产物（2026-12-20，v1.1）
 
-- dist/hid-cursor.apk — 16,588 字节，com.diy.hidcursor v1.0（versionCode 1，minSdk 26，targetSdk 34），SHA-256 D7326C73E7AD305FDDC3E2AFBB5A2198937483101633242829496DD86C17AF9F
-- 签名：debug keystore，APK Signature Scheme **v2**（ApkVerifier: verified=true）；
-esources.arsc 保持 STORED + 4 字节对齐
-- 构建方式：本机没有 Android SDK，用 **JDK 17**（Tsinghua Adoptium zip）+ **robolectric android-all:14-robolectric-10818077** 当 ndroid.jar（内含类与 resources.arsc）+ **aapt2 8.7.3-12006047**（windows jar，Aliyun Google Maven）+ **r8 8.7.18** 的 D8 + **apksig 8.0.2** 的 ApkSigner（signer/Sign.java）。脚本：uild-offline.ps1；有完整 SDK 时仍可用 uild.sh。
-- 安装：db install -r android-cursor-app/dist/hid-cursor.apk
+- `dist/hid-cursor.apk` — 16,588 字节，`com.diy.hidcursor` v1.1（versionCode 2，minSdk 26，targetSdk 34），SHA-256 `57807062A0064FABA250B6CB7B4AE82A66B447AC2138A5AA7B7FF8DC8AA71B94`
+- **v1.1 修了 GET_REPORT 解析**：HID 回應最前面有 1 字节 Report ID（0x20，TinyUSB 自动补），App 之前按 8 字节读、把 0x20 当成 flags → bit0=0 → 箭头永远不显示；而且 wLength=8 时板端回调只收到 len=7、直接返回 0（主机只拿到 1 字节 ID）。现在读 **9 字节**并校验 `buf[0]==0x20 / buf[7]==0xC5 / buf[8]==1`；另外加了 logcat（tag `HidCursor`：USB opened / GET_REPORT ok flags=… / bad reply n=…）。
+- 签名：debug keystore，APK Signature Scheme **v2**（ApkVerifier: verified=true）；`resources.arsc` 保持 STORED + 4 字节对齐
+- 构建方式：本机没有 Android SDK，用 **JDK 17**（Tsinghua Adoptium zip）+ **robolectric android-all:14-robolectric-10818077** 当 `android.jar`（内含类与 resources.arsc）+ **aapt2 8.7.3-12006047**（windows jar，Aliyun Google Maven）+ **r8 8.7.18** 的 D8 + **apksig 8.0.2** 的 ApkSigner（`signer/Sign.java`）。脚本：`build-offline.ps1`；有完整 SDK 时仍可用 `build.sh`。
+- 安装：`adb install -r android-cursor-app/dist/hid-cursor.apk`

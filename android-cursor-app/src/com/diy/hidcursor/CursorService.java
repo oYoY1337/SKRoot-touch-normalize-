@@ -28,7 +28,7 @@ import java.util.Map;
  * 隐藏 Feature Report 光标通道的手机端：
  *  - 只枚举 stealth 触摸屏设备（默认 222A:0001），不 claim 任何接口、不走 vendor bulk；
  *  - 每 ~16 ms 用控制端点发 HID GET_REPORT(Feature, ID=0x20)（0xA1/0x01, wValue=0x0300|0x20），
- *    取回 [flags, x lo, x hi, y lo, y hi, seq, 0xC5, ver]；这次读取同时是板端 cursor_requested 的心跳；
+ *    取回 9 字节：[0x20, flags, x lo, x hi, y lo, y hi, seq, 0xC5, ver]（首字节是 HID 自动补的 Report ID）；这次读取同时是板端 cursor_requested 的心跳；
  *  - 用前台服务 + TYPE_APPLICATION_OVERLAY 全屏透明层画箭头（FLAG_NOT_FOCUSABLE|NOT_TOUCHABLE, alpha .75）。
  * 板端 3 秒收不到轮询会自己把 cursor_enabled 关掉（和官方 APP 的 APP_CURSOR_ENABLE 心跳同一个机制）。
  */
@@ -48,6 +48,7 @@ public final class CursorService extends Service {
     private UsbManager usb;
     private UsbDeviceConnection conn;
     private volatile boolean running;
+    private boolean loggedOk;
     private Thread worker;
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -136,19 +137,30 @@ public final class CursorService extends Service {
                     if (c == null) { sleep(500); continue; }
                     conn = c;
                     fails = 0;
+                    android.util.Log.i("HidCursor", "USB opened " + dev.getDeviceName());
                 }
-                byte[] buf = new byte[8];
+                // HID 規定：GET_REPORT(Feature, ReportID≠0) 的回應第 0 個字節是 Report ID 本身
+                // （TinyUSB 在呼叫 tud_hid_get_report_cb 之前自動補上），後面才是我們的 8 字節資料 → 一共 9 字節。
+                byte[] buf = new byte[9];
                 int n = conn.controlTransfer(CTL_IN, GET_REPORT, (REQUEST_TYPE_FEATURE << 8) | REPORT_ID,
                         0, buf, buf.length, 100);
-                if (n == 8 && (buf[6] & 0xff) == 0xC5 && (buf[7] & 0xff) == 1) {
+                if (n == 9 && (buf[0] & 0xff) == REPORT_ID && (buf[7] & 0xff) == 0xC5 && (buf[8] & 0xff) == 1) {
+                    if (fails == 0 && !loggedOk) {
+                        loggedOk = true;
+                        android.util.Log.i("HidCursor", "GET_REPORT ok flags=" + (buf[1] & 0xff)
+                                + " x=" + ((buf[2] & 0xff) | ((buf[3] & 0xff) << 8))
+                                + " y=" + ((buf[4] & 0xff) | ((buf[5] & 0xff) << 8)));
+                    }
                     fails = 0;
-                    int flags = buf[0] & 0xff;
-                    int x = (buf[1] & 0xff) | ((buf[2] & 0xff) << 8);
-                    int y = (buf[3] & 0xff) | ((buf[4] & 0xff) << 8);
+                    int flags = buf[1] & 0xff;
+                    int x = (buf[2] & 0xff) | ((buf[3] & 0xff) << 8);
+                    int y = (buf[4] & 0xff) | ((buf[5] & 0xff) << 8);
                     final int mf = flags, mx = x, my = y;
                     main.post(() -> { if (view != null) view.state(mf, mx, my); });
                     sleep(16);
                 } else {
+                    if (fails == 0) android.util.Log.w("HidCursor", "GET_REPORT bad reply n=" + n
+                            + " b0=" + (buf[0] & 0xff) + " b7=" + (buf[7] & 0xff) + " b8=" + (buf[8] & 0xff));
                     if (++fails > 20) { closeConn(); hide(); }   // 板子拔了 / 切了模式：重新枚举
                     sleep(40);
                 }
