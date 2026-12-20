@@ -31,10 +31,11 @@ ANDROID_SDK=/c/Android/Sdk ./build.sh
 
 > 注意：本 App 只做「画光标」。官方 APP（`com.hyc.computer`）的键位编辑/检测/官方悬浮箭头需要 USB 厂商接口，`STEALTH_APP_BRIDGE=1` 才可用；用本通道时把 `STEALTH_APP_BRIDGE` 留 0（2026122005 默认）。
 
-## 已编译产物（2026-12-20，v1.1）
+## 已编译产物（2026-12-20，v1.2）
 
-- `dist/hid-cursor.apk` — 16,588 字节，`com.diy.hidcursor` v1.1（versionCode 2，minSdk 26，targetSdk 34），SHA-256 `57807062A0064FABA250B6CB7B4AE82A66B447AC2138A5AA7B7FF8DC8AA71B94`
-- **v1.1 修了 GET_REPORT 解析**：HID 回應最前面有 1 字节 Report ID（0x20，TinyUSB 自动补），App 之前按 8 字节读、把 0x20 当成 flags → bit0=0 → 箭头永远不显示；而且 wLength=8 时板端回调只收到 len=7、直接返回 0（主机只拿到 1 字节 ID）。现在读 **9 字节**并校验 `buf[0]==0x20 / buf[7]==0xC5 / buf[8]==1`；另外加了 logcat（tag `HidCursor`：USB opened / GET_REPORT ok flags=… / bad reply n=…）。
+- `dist/hid-cursor.apk` — 16,588 字节，`com.diy.hidcursor` v1.2（versionCode 3，minSdk 26，targetSdk 34），SHA-256 `E7F6ACBF8A3A7EF0B52D029A6CC91AFF099FC78BC4C4157AE94150DFFB55F853`
+- **v1.1 修了 GET_REPORT 解析**：HID 回應最前面有 1 字节 Report ID（0x20，TinyUSB 自动补），App 之前按 8 字节读、把 0x20 当成 flags → bit0=0 → 箭头永远不显示；而且 wLength=8 时板端回调只收到 len=7、直接返回 0（主机只拿到 1 字节 ID）。现在读 **9 字节**并校验 `buf[0]==0x20 / buf[7]==0xC5 / buf[8]==1`；logcat tag `HidCursor`（USB opened / GET_REPORT ok flags=… / bad reply n=…）。
+- **v1.2（「根本没有 USB 连接」）**：Android 14 的 `connectedDevice` 前台服务类型要求至少一项运行时前提（CHANGE_NETWORK_STATE / CHANGE_WIFI_STATE / …），缺了会在 `startForeground` 抛 SecurityException → 服务立刻崩，连 USB 授权弹窗都不会出现。manifest 加了 `CHANGE_NETWORK_STATE` + `CHANGE_WIFI_STATE`（普通权限，安装即授予）；`startForeground` 包了 try/catch 并 logcat；主页 onResume 会显示 **USB：看到 <deviceName>（已授权/未授权）** 或 **没看到 222A:0001 设备**。
 - 签名：debug keystore，APK Signature Scheme **v2**（ApkVerifier: verified=true）；`resources.arsc` 保持 STORED + 4 字节对齐
 - 构建方式：本机没有 Android SDK，用 **JDK 17**（Tsinghua Adoptium zip）+ **robolectric android-all:14-robolectric-10818077** 当 `android.jar`（内含类与 resources.arsc）+ **aapt2 8.7.3-12006047**（windows jar，Aliyun Google Maven）+ **r8 8.7.18** 的 D8 + **apksig 8.0.2** 的 ApkSigner（`signer/Sign.java`）。脚本：`build-offline.ps1`；有完整 SDK 时仍可用 `build.sh`。
 - 安装：`adb install -r android-cursor-app/dist/hid-cursor.apk`

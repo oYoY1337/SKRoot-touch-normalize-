@@ -69,19 +69,29 @@ public final class CursorService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        Notification n = notification();
-        if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFY_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-        else startForeground(NOTIFY_ID, n);
+        android.util.Log.i("HidCursor", "onStartCommand overlay=" + Settings.canDrawOverlays(this));
+        try {
+            Notification n = notification();
+            if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFY_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            else startForeground(NOTIFY_ID, n);
+        } catch (Throwable t) {
+            // Android 14+：connectedDevice 前台服务缺运行时前提会 SecurityException → 服务直接崩、连 USB 授权弹窗都不会出现
+            android.util.Log.e("HidCursor", "startForeground failed: " + t);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (!Settings.canDrawOverlays(this)) {
+            android.util.Log.w("HidCursor", "no overlay permission -> stop");
             stopSelf();
             return START_NOT_STICKY;
         }
         if (!running) {
-            addOverlay();
+            try { addOverlay(); } catch (Throwable t) { android.util.Log.e("HidCursor", "addOverlay failed: " + t); }
             running = true;
             worker = new Thread(this::pollLoop, "hid-cursor");
             worker.setDaemon(true);
             worker.start();
+            android.util.Log.i("HidCursor", "service started");
         }
         return START_STICKY;
     }
