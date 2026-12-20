@@ -4,7 +4,7 @@
 
 本项目的目标：让键鼠通过 ESP32-S3（S3-B 开发板）变成手机上的 USB HID 触摸屏，同时外接触摸屏的设备身份、报告描述符、上报节拍、落点轨迹和触控板侧内核身份都尽量接近手机内置触摸屏。配套的 `skroot-touch-normalize/` 是一个 SKRoot Pro 内核模块。
 
-本改版主要按 **S3-B 单板 + Windows `keymapper-pc`（经 USB 串口 COM 口发送键鼠帧）** 使用；原始工程里的 S3-A 双板、Android APP 源码仍然保留。`STEALTH_MODE=1` 时默认 `STEALTH_APP_BRIDGE=0`：只有 1 个 HID 触摸屏接口、无 0xFF 厂商接口、不启动 `app_task`（最干净的纯触摸屏人格）。**光标改走隐藏 Feature Report 通道**（`STEALTH_HID_CURSOR`，Report ID 0x20，不写进描述符、不加接口）＋配套 App `android-cursor-app/`。需要官方 APP（键位编辑/官方悬浮光标/检测）时把 `stealth.h` 的 `STEALTH_APP_BRIDGE` 改 1。
+本改版主要按 **S3-B 单板 + Windows `keymapper-pc`（经 USB 串口 COM 口发送键鼠帧）** 使用；原始工程里的 S3-A 双板、Android APP 源码仍然保留。`STEALTH_MODE=1` 时默认 **`STEALTH_APP_BRIDGE=1`**（2026122006 改回）：保留 0xFF 厂商接口 + `app_task`，**官方 APP（com.hyc.computer）可以照常连接**（键位编辑/官方悬浮光标/检测）。另外 `STEALTH_HID_CURSOR=1` 的隐藏 Feature Report 通道也还在（配 `android-cursor-app/`）。想要最干净的纯触摸屏人格（单 HID 接口、无 vendor 接口）把 `stealth.h` 的 `STEALTH_APP_BRIDGE` 改 0。
 
 ## 改版内容
 
@@ -20,6 +20,7 @@
 - 2026122003：新增 `STEALTH_APP_BRIDGE`（默认 1）——恢复厂商接口 + `app_task` 后官方 APP 可连，**游戏光标加回来了**（APP 悬浮箭头 / 呼出键 / 光标灵敏度照旧）；代价是描述符多一个 0xFF 厂商接口，不再是纯触摸屏
 - 2026122004：移植 Misaka-Ahoge `TouchHid.h` 的触点治理（Contact ID 冷却 50 ms、抬手↔新按下 ≥5 ms、按键抬起→新视角按下 ≥15 ms）+ 小 ring-buffer 触点 trace（`#KMTRACE ON/OFF/CLEAR/DUMP`，`tools/km_trace.ps1`）
 - 2026122005：新增**不暴露 vendor 接口的光标通道**——HID 隐藏 Feature Report（ID 0x20，只增加 GET_REPORT 应答，描述符/接口/端点不变）+ 配套 App `android-cursor-app/`；`STEALTH_APP_BRIDGE` 默认改回 0（纯单 HID 接口）。
+- 2026122006：`STEALTH_APP_BRIDGE` 默认改回 **1** —— 官方 APP 的连接/键位编辑/官方悬浮光标加回来（同时放弃「单 HID 接口」的纯 stealth；`STEALTH_HID_CURSOR` 通道仍在）。
 - **2026122002 修疾跑卡屏**：`STEALTH_MODE` 的 Android 模式强制用单指视角（`LOOK_SINGLE`），不用上游新版默认的「双指接力」。接力时轮盘指 + 两根视角指同时在屏 = 3 指；按 Shift 疾跑把轮盘指快速推到奔跑钮时位移超过 24 px touchSlop，Android 三指手势会拦截并下发 ACTION_CANCEL → 卡屏（host 模拟：双指接力按 Shift 后 10~30 ms 出现 11 ms 三指重叠，期间轮盘指移动约 30 px；单指后全程 ≤2 指）
 - 原版新增的网页文案与界面已同步做繁体→简体转换（`CHY.html`、`hand.js`、`profile.js`）
 

@@ -53,7 +53,7 @@
 //       代价是描述符多一个厂商接口，不再像纯触摸屏。
 // 2026122005 起默认 0：光标改走 STEALTH_HID_CURSOR 的隐藏 Feature Report 通道，不需要厂商接口。
 #ifndef STEALTH_APP_BRIDGE
-#define STEALTH_APP_BRIDGE 0
+#define STEALTH_APP_BRIDGE 1             // 2026122006: 改回 1 —— 恢复官方 APP（com.hyc.computer）的连接/键位编辑/官方悬浮光标
 #endif
 // 光标通道（隐藏 Feature Report，ID 0x20）：不改描述符、不加接口，只扩大 GET_REPORT 的应答；
 // 配套 App：android-cursor-app/（轮询该 Feature Report 画悬浮箭头）。
