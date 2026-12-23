@@ -438,7 +438,7 @@ int skroot_module_main(const char *root_key, const char *module_private_dir)
 {
     (void)root_key; (void)module_private_dir;
     remove("/data/local/tmp/touch_normalize.log");
-    log_line("[touch_normalize v1.5.0] start\n");
+    log_line("[touch_normalize v1.0] start\n");
     if (!resolve_offsets()) return 1;
     install_usb_hide_hooks();
     int rc = try_patch(true);
@@ -465,7 +465,7 @@ int skroot_module_main(const char *root_key, const char *module_private_dir)
 }
 
 SKROOT_MODULE_NAME("触屏身份归一化")
-SKROOT_MODULE_VERSION("1.5.0")
+SKROOT_MODULE_VERSION("1.0")
 SKROOT_MODULE_DESC("外接 USB 触摸屏深度归一化：input_dev 身份与位图对齐内置 touchpanel，并对 UsbManager/usbfs 隐藏目标 USB 节点（触摸仍正常上报）")
 SKROOT_MODULE_AUTHOR("deepseek")
 SKROOT_MODULE_ID32("7c3b2d9e4f5a6b7c8d9e0f1a2b3c4d5e")
